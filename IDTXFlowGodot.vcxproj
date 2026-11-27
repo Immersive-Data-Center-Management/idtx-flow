@@ -38,6 +38,9 @@
       >$(IDTX_THIRDPARTY_ROOT)</ThirdpartyPath>
     <ThirdpartyPath Condition="'$(ThirdpartyPath)'=='' and '$(OS)'=='Windows_NT'">.\thirdparty</ThirdpartyPath>
     <ThirdpartyPath Condition="'$(ThirdpartyPath)'=='' and '$(OS)'!='Windows_NT'">./thirdparty</ThirdpartyPath>
+    <OpenUSDVersion Condition="'$(OpenUSDVersion)'=='' and '$(IDTX_OPENUSD_VERSION)'!=''"
+      >$(IDTX_OPENUSD_VERSION)</OpenUSDVersion>
+      <OpenUSDVersion Condition="'$(OpenUSDVersion)'==''">26.08</OpenUSDVersion>
   </PropertyGroup>
 
   <!-- Common compiler settings -->
@@ -67,10 +70,10 @@
   <!-- Windows-specific include paths -->
   <ItemDefinitionGroup Condition="'$(OS)'=='Windows_NT'">
     <ClCompile>
-      <AdditionalIncludeDirectories>$(ThirdpartyPath)\godot-cpp\gdextension;$(ThirdpartyPath)\godot-cpp\include;$(ThirdpartyPath)\godot-cpp\gen\include;$(ThirdpartyPath)/openusd-26.05/include;$(ThirdpartyPath)/mdl_sdk/include;$(ThirdpartyPath)\ixwebsocket;shared/include;source;usd/generated;usd/source;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ThirdpartyPath)\godot-cpp\gdextension;$(ThirdpartyPath)\godot-cpp\include;$(ThirdpartyPath)\godot-cpp\gen\include;$(ThirdpartyPath)/openusd-$(OpenUSDVersion)/include;$(ThirdpartyPath)/mdl_sdk/include;$(ThirdpartyPath)\ixwebsocket;shared/include;source;usd/generated;usd/source;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Midl>
-      <AdditionalIncludeDirectories>$(ThirdpartyPath)\godot-cpp\gdextension;$(ThirdpartyPath)\godot-cpp\include;$(ThirdpartyPath)\godot-cpp\gen\include;$(ThirdpartyPath)/openusd-26.05/include;$(ThirdpartyPath)/mdl_sdk/include;$(ThirdpartyPath)\ixwebsocket;shared/include;source;usd/generated;usd/source;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ThirdpartyPath)\godot-cpp\gdextension;$(ThirdpartyPath)\godot-cpp\include;$(ThirdpartyPath)\godot-cpp\gen\include;$(ThirdpartyPath)/openusd-$(OpenUSDVersion)/include;$(ThirdpartyPath)/mdl_sdk/include;$(ThirdpartyPath)\ixwebsocket;shared/include;source;usd/generated;usd/source;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <OutputDirectory>$(ProjectDir)/$(IntDir)</OutputDirectory>
       <HeaderFileName>%(Filename).h</HeaderFileName>
       <TypeLibraryName>%(Filename).tlb</TypeLibraryName>
@@ -82,10 +85,10 @@
   <!-- macOS-specific include paths -->
   <ItemDefinitionGroup Condition="'$(OS)'!='Windows_NT'">
     <ClCompile>
-      <AdditionalIncludeDirectories>/Applications/Xcode_15.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/c++/v1;/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include;/Applications/Xcode_15.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/clang/15.0.0/include;$(ThirdpartyPath)/godot-cpp/gdextension;$(ThirdpartyPath)/godot-cpp/include;$(ThirdpartyPath)/godot-cpp/gen/include;$(ThirdpartyPath)/openusd-26.05/include;$(ThirdpartyPath)/mdl_sdk/include;$(ThirdpartyPath)/ixwebsocket;shared/include;source;usd/generated;usd/source;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>/Applications/Xcode_15.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/c++/v1;/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include;/Applications/Xcode_15.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/clang/15.0.0/include;$(ThirdpartyPath)/godot-cpp/gdextension;$(ThirdpartyPath)/godot-cpp/include;$(ThirdpartyPath)/godot-cpp/gen/include;$(ThirdpartyPath)/openusd-$(OpenUSDVersion)/include;$(ThirdpartyPath)/mdl_sdk/include;$(ThirdpartyPath)/ixwebsocket;shared/include;source;usd/generated;usd/source;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Midl>
-      <AdditionalIncludeDirectories>/Applications/Xcode_15.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/c++/v1;/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include;/Applications/Xcode_15.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/clang/15.0.0/include;$(ThirdpartyPath)/godot-cpp/gdextension;$(ThirdpartyPath)/godot-cpp/include;$(ThirdpartyPath)/godot-cpp/gen/include;$(ThirdpartyPath)/openusd-26.05/include;$(ThirdpartyPath)/mdl_sdk/include;$(ThirdpartyPath)/ixwebsocket;shared/include;source;usd/generated;usd/source;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>/Applications/Xcode_15.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/c++/v1;/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include;/Applications/Xcode_15.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/clang/15.0.0/include;$(ThirdpartyPath)/godot-cpp/gdextension;$(ThirdpartyPath)/godot-cpp/include;$(ThirdpartyPath)/godot-cpp/gen/include;$(ThirdpartyPath)/openusd-$(OpenUSDVersion)/include;$(ThirdpartyPath)/mdl_sdk/include;$(ThirdpartyPath)/ixwebsocket;shared/include;source;usd/generated;usd/source;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <OutputDirectory>$(ProjectDir)/$(IntDir)</OutputDirectory>
       <HeaderFileName>%(Filename).h</HeaderFileName>
       <TypeLibraryName>%(Filename).tlb</TypeLibraryName>
