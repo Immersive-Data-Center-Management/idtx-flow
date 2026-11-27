@@ -5,7 +5,7 @@ resulting plugin shared library. Renamed from the legacy
 ``openusdextension``.
 
 Reads everything from ``env["profile"]`` (a ``BuildProfile``).
-Registers ``GenerateUsdExtensionCodeV2`` and ``BuildUsdExtensionV2``.
+Registers ``GenerateUsdExtensionCode`` and ``BuildUsdExtension``.
 """
 import os
 import platform as _stdlib_platform   # for usdGenSchema.cmd vs usdGenSchema lookup
@@ -35,17 +35,19 @@ def _generate_code(env):
     """Run ``usdGenSchema schema.usda ../generated`` against the python build."""
     print("Generate openUSD Extension code from schema...")
 
-    paths = env["profile"].paths
+    profile  = env["profile"]
+    platform = profile.platform
+    paths    = profile.paths
     openusd_root = os.path.abspath(paths.openusd_python)    
 
     gen_env = os.environ.copy()
     gen_env["USD_ROOT"]   = openusd_root
     
-    if env["OPENUSD_VERSION"] == "26.08":
-        # note that openUSD 26.08 uses 'site-packages' while older versions use 'python'  as path here
-        gen_env["PYTHONPATH"] = f"{openusd_root}/lib/site-packages"
+    # note that openUSD >= 26.08 uses 'site-packages' while older versions use 'python'  as path here
+    if platform.is_macos:
+        gen_env["PYTHONPATH"] = f"{openusd_root}/lib/python3.14/site-packages"
     else:
-        gen_env["PYTHONPATH"] = f"{openusd_root}/lib/python" 
+        gen_env["PYTHONPATH"] = f"{openusd_root}/lib/site-packages"
     gen_env["PATH"] = f"{openusd_root}/bin{os.pathsep}{openusd_root}/lib{os.pathsep}{os.environ.get('PATH', '')}"
 
     bin_dir = f"{openusd_root}/bin"
