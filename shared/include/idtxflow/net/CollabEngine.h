@@ -12,6 +12,7 @@
  */
 
 #include <map>
+#include <set>
 #include <memory>
 #include <string>
 #include <vector>
@@ -175,12 +176,56 @@ class CollabEngine
     // conversion-time writes don't phantom-broadcast.
     void arm_sync(const std::string& session_id);
 
+    // --- structural edits (client-originated), per session ---
+    //
+    // Structural edits are server-authoritative: the client asks, the server
+    // authors (assigning the prim name) and broadcasts the result back to every
+    // client including the originator, which materializes it through the normal
+    // inbound path. These send the request; they do not touch the stage.
+
+    // Ask the server to create a prim under @c parent_path (the server assigns
+    // the child name). @c is_reference selects a typeless reference/payload holder
+    // (@c is_payload picks the arc kind, @c reference_path its target); otherwise
+    // @c prim_type is the built-in schema type. @c has_transform places the new
+    // prim with @c transform (a local matrix, authored verbatim). No-op unless the
+    // session is remote, snapshot-complete and its socket open.
+    // Returns the ID submitted to the transport, or 0 when not submitted.
+    // Acceptance is reported separately; the return value does not imply delivery.
+    uint64_t request_create_prim(const std::string& session_id, const std::string& parent_path,
+                                 const std::string& prim_type, bool is_reference, bool is_payload,
+                                 const std::string& reference_path, bool has_transform, const model::Mat4& transform);
+
+    // Ask the server to change a prim's active state (false = soft delete, true =
+    // restore). Same session preconditions as request_create_prim.
+    // Returns the submitted ID, or 0 when not submitted.
+    uint64_t request_set_prim_active(const std::string& session_id, const std::string& prim_path, bool active);
+
+    // --- layer reload ---
+    //
+    // A LayerReloaded for a session puts it into "reloading": the engine
+    // disarms it, reports on_layer_reloaded so the host rebuilds the stage
+    // nodes that use the file, and ignores the session's stage frames until
+    // then (the snapshot requested afterwards supersedes them). The host calls
+    // reload_complete() once every rebuild it started has finished; the engine
+    // then sends a SnapshotRequest and re-arms when that snapshot's
+    // SnapshotComplete arrives. A reconnect (every socket open after the
+    // session's first) does the same, reported as on_reconnected: the stage kept
+    // across the drop is rebuilt instead of patched by the join snapshot.
+    // No-op if the id is unknown or not reloading.
+    void reload_complete(const std::string& session_id);
+
     /// Advance each session's auto-arm settle countdown. Driven by the frame
     /// ticker. Outbound edits are sent immediately in on_stage_changed, not here.
     void poll();
 
   private:
     IDTX_LOG_CATEGORY("CollabEngine")
+
+    // Explicit retirement revokes delivery even while an active callback still owns the token.
+    struct SessionCallbackLifetime
+    {
+        bool active = true;
+    };
 
     // One live session the engine holds: its identity, its own WebSocket
     // transport + protocol socket, the attached stage (if any), and the
@@ -194,6 +239,7 @@ class CollabEngine
 
         std::unique_ptr<ports::IWebSocketTransport> ws; // owned per session
         std::unique_ptr<SessionSocket> socket;
+        std::shared_ptr<SessionCallbackLifetime> callback_lifetime;
 
         ports::IStageBridge* stage = nullptr; // attached on stage load
         bool remote = false;
@@ -214,7 +260,55 @@ class CollabEngine
         // carry it as their base (the server's stale check); advanced from every
         // ordered server message (broadcast/ack/snapshot). 0 = no state yet.
         uint64_t server_seq = 0;
+        // Between a LayerReloaded (or a reconnect) and reload_complete(): the host
+        // is rebuilding stage nodes, and the session's stage frames are ignored
+        // (not applied, not buffered, not counted towards server_seq).
+        bool reloading = false;
+        // The session's socket has been open before, so the next open is a
+        // reconnect.
+        bool opened_before = false;
+        // Request id of the SnapshotRequest sent after a reload, until its
+        // SnapshotComplete arrives; 0 = none pending. A SnapshotComplete with
+        // another id (an earlier join snapshot) does not end the wait.
+        uint64_t snapshot_request_id = 0;
+        // Frames left until a SnapshotRequest the server rejected with
+        // "queue_full" is sent again; -1 = no retry pending. Counted down in poll().
+        int snapshot_retry_countdown = -1;
+
+        // A prim created live (after the snapshot), not reported yet.
+        struct LiveCreate
+        {
+            std::string prim_path;
+            uint64_t server_seq = 0;
+        };
+        // Create requests this client sent that have no Ack yet.
+        std::set<uint64_t> outstanding_creates;
+        // Live creates held while a create request is outstanding: its Ack (sent
+        // right after its broadcast, same server_seq) tells whether one is ours.
+        std::vector<LiveCreate> held_creates;
+        // Live creates buffered in pending_remote; reported after attach_stage
+        // replays them.
+        std::vector<LiveCreate> creates_before_attach;
+        // Whether this membership has seen a complete snapshot, i.e. has a state
+        // to compare later snapshots against.
+        bool has_baseline = false;
+        // Prims this membership saw created, live or replayed by a snapshot.
+        std::set<std::string> known_creates;
+        // New prims seen while the session was not live (rebuilding, waiting for
+        // a snapshot, reconnecting); reported once it is live again.
+        std::vector<LiveCreate> window_creates;
+        // server_seq -> request id of this client's accepted creates whose Ack
+        // arrived while the session was not live.
+        std::map<uint64_t, uint64_t> window_acks;
     };
+
+    // A prim was created live: report it now, or hold it until this client's
+    // outstanding create request is acknowledged.
+    void on_live_create(Session& s, const std::string& prim_path, uint64_t server_seq);
+    // A create Ack: name the held create it belongs to, release the others.
+    void on_create_ack(Session& s, uint64_t request_id, bool ok, uint64_t server_seq);
+    // Report @p creates through on_prim_created (request_id 0 unless given).
+    void report_creates(const std::string& session_id, std::vector<std::pair<std::string, uint64_t>> creates);
 
     // Invoked by a session's stage bridge when its live stage changes; sends the
     // edit immediately for that session when it is armed + remote, snapshot-complete,

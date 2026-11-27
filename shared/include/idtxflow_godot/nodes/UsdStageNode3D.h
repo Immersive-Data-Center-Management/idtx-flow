@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <mutex>
+#include <vector>
 
 #include <godot_cpp/classes/node3d.hpp>
 #include <godot_cpp/classes/mesh_instance3d.hpp>
@@ -12,6 +13,11 @@
 #include <idtxflow/net/ports/IStageBridge.h>
 #include <idtxflow_godot/nodes/IUsdNode3D.h>
 #include "idtxflow/converter/StageHandle.h"
+
+namespace idtxflow::collab
+{
+class StageActivityController;
+}
 
 /**
  * This node represents an USD Stage or an USD Layer defined by an *.usd[a|c|z] file.
@@ -93,6 +99,17 @@ class UsdStageNode3D : public godot::Node3D, public IUsdNode3D
     void reload(bool clear_http_cache = true);
 
     /**
+     * Release the stage and the converted children without loading again: the
+     * teardown half of reload(), emitting `stage_unloading` first. A later
+     * reload() (or URI change) opens it again.
+     *
+     * Used to release every stage that holds a file before any of them reloads
+     * it: the USD layer registry hands a new load the in-memory copy of a file
+     * for as long as any stage still holds it, instead of re-reading it.
+     */
+    void unload_stage();
+
+    /**
      * Evict a single URL from the shared HTTP asset cache. Static so the import
      * flow can force-fresh a session root *before* assigning it to `stage_uri`,
      * giving a single fresh load instead of a load-then-reload.
@@ -119,7 +136,11 @@ class UsdStageNode3D : public godot::Node3D, public IUsdNode3D
     }
 
     /**
-     * Check if the stage is currently being loaded asynchronously.
+     * Check if a started load has not ended yet. Main thread only. Every load
+     * that starts (stage_loading_started) ends with exactly one of
+     * stage_loading_finished or stage_loading_cancelled, and this stays true
+     * until then, including the time between the worker finishing and the
+     * deferred conversion running.
      */
     bool is_loading() const
     {
@@ -168,6 +189,17 @@ class UsdStageNode3D : public godot::Node3D, public IUsdNode3D
      */
     void author_node_transform(godot::Node3D* child);
 
+    /// Return effective USD activity and its stage-qualified blocker without loading or authoring.
+    /// Fields are status, blocker_stage_id, blocker_path and reason; invalid paths are unavailable.
+    godot::Dictionary get_prim_activity(const godot::String& prim_path);
+
+    /// Return the absolute prim path named by the loaded root layer's defaultPrim metadata.
+    /// Empty when the stage is unavailable or the metadata is unset/invalid; never loads or authors USD.
+    godot::String get_default_prim_path() const;
+
+    /// Borrow this node's runtime activity controller; it owns no USD or collaboration session.
+    idtxflow::collab::StageActivityController& get_activity_controller();
+
     /**
      * Save a flattened snapshot of this node's live stage to a new USD file at
      * out_uri (res://, user://, or absolute; extension selects the encoding).
@@ -176,6 +208,30 @@ class UsdStageNode3D : public godot::Node3D, public IUsdNode3D
      * @return OK on success, else a Godot Error
      */
     godot::Error save_stage(const godot::String& out_uri);
+
+    /**
+     * Incrementally convert a single prim (and its descendants) that appeared on
+     * the already-converted stage — e.g. after a collaborative create broadcast
+     * authored it into the live stage. Resolves the prim's parent Godot node,
+     * converts the subtree via UsdStageConverter::ConvertSubtree, attaches it
+     * under that parent (or under this node when the parent is the stage's
+     * pseudo-root), and rebuilds the authoring bridge index. No-op when there is
+     * no live stage or the prim is missing/inactive.
+     *
+     * Must run on the main thread (creates/attaches Godot nodes).
+     * @param prim_path Absolute USD path of the prim to convert.
+     */
+    void convert_prim_subtree(const godot::String& prim_path);
+
+    /**
+     * Find the converted Godot node for a prim path by walking this stage's
+     * converted subtree and matching IUsdNode3D::get_prim_path. Returns null when
+     * no converted node exists for that path (e.g. a not-yet-converted or
+     * structural-only prim).
+     * @param prim_path Absolute USD path to look up.
+     * @return The matching Node3D, or null.
+     */
+    godot::Node3D* find_prim_node(const godot::String& prim_path) const;
 
   protected:
     /**
@@ -197,12 +253,53 @@ class UsdStageNode3D : public godot::Node3D, public IUsdNode3D
     void _load_converted_stage();
 
     /**
+     * Called via call_deferred when the async worker could not open the stage: ends the load with
+     * stage_loading_finished(false), unless the load was cut off meanwhile.
+     */
+    void _finish_failed_load();
+
+    /**
+     * Take the worker's result for the current load. False when the load was cut off (cancelled or
+     * replaced) after the deferred call was queued: the caller then drops it, since the cut-off
+     * already ended the load with stage_loading_cancelled.
+     */
+    bool take_load_result(idtxflow::async::StageLoadResult& out);
+
+    /**
+     * Cut off a load in flight: stale worker results are dropped from now on. Returns whether a load
+     * was in flight; the caller then emits stage_loading_cancelled once its teardown is done.
+     */
+    bool cancel_load();
+
+    /**
+     * End the load of @p generation with stage_loading_finished(@p success), unless it was cut off
+     * (stage_loading_cancelled) in the meantime.
+     */
+    void finish_load(uint64_t generation, bool success);
+
+    /**
      * Finalize the conversion of the usdPrims->godotNodes while recursively setting the owner of each node
      * as well as the reference to their outermost StageNode3D reference
      * @param node Node to configure (and all the children)
      * @param owner Owner to be set for this node
      */
     void _configure_nodes_recursive(godot::Node3D* node, godot::Node* owner, bool register_compute = false);
+
+    /**
+     * Attach a set of freshly converted root nodes under a parent and rebuild the
+     * authoring bridge index. Each root is owner-configured before it is parented
+     * (the owner must be set before the node enters the tree), then added as a
+     * child of @p parent. After every root is attached, the authoring bridge's
+     * prim index is rebuilt so it tracks the new node(s).
+     *
+     * Shared by full-stage conversion and single-subtree conversion so both reach
+     * the tree the same way.
+     *
+     * Must run on the main thread (mutates the Godot scene tree).
+     * @param roots Converted root nodes to attach, in order.
+     * @param parent Node the roots become children of.
+     */
+    void attach_converted_subtree(const std::vector<godot::Node3D*>& roots, godot::Node* parent);
 
     /**
      * remove all child nodes that has been converted as part of the referenced usd stage
@@ -226,6 +323,13 @@ class UsdStageNode3D : public godot::Node3D, public IUsdNode3D
 
     static void _bind_methods();
 
+    // The out-of-line deleter keeps activity implementation out of the public node header.
+    static void _delete_activity_controller(idtxflow::collab::StageActivityController* controller);
+    void _flush_prim_activity(int64_t generation);
+    void _on_prim_activity_node_added(godot::Node* node);
+    std::unique_ptr<idtxflow::collab::StageActivityController, decltype(&_delete_activity_controller)> activity_{
+        nullptr, &_delete_activity_controller};
+
     bool node_ready_ = false;
     godot::String stage_uri_;
     godot::String cached_scene_name_;
@@ -245,10 +349,17 @@ class UsdStageNode3D : public godot::Node3D, public IUsdNode3D
     // The async stage load task (single-use per load operation)
     std::unique_ptr<idtxflow::async::StageLoadTask> pending_load_task_;
 
-    // The result from the worker thread, protected by result_mutex_
+    // The result from the worker thread, protected by result_mutex_, together
+    // with the load generation it belongs to.
     idtxflow::async::StageLoadResult pending_result_;
+    uint64_t pending_generation_ = 0;
     std::mutex result_mutex_;
 
-    // Whether an async load is currently in progress
-    bool is_loading_;
+    // Bumped (under result_mutex_) when a load starts or is cut off. A worker
+    // result or deferred call from an older generation belongs to a load that
+    // already ended and is dropped.
+    uint64_t load_generation_ = 0;
+
+    // A started load has not ended yet (see is_loading()). Main thread only.
+    bool is_loading_ = false;
 };
