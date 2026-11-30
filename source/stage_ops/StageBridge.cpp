@@ -951,21 +951,7 @@ bool StageBridge::read_display_transform(const std::string& prim_path, Node3D* n
         out = root_mapping_for(node).to_display(out);
         return true;
     }
-    // Stage conversion rotates/scales root bases while retaining their authored local origins.
-    auto up_basis = [](const String& axis) {
-        if (axis == "Z") return Basis(Vector3(1, 0, 0), Math::deg_to_rad(-90.0));
-        if (axis == "X") return Basis(Vector3(0, 0, 1), Math::deg_to_rad(90.0));
-        return Basis();
-    };
-    const Basis source = up_basis(String(pxr::UsdGeomGetStageUpAxis(stage_).GetText()));
-    const Basis parent = up_basis(stage_node_->get_meta("USD_PARENT_UP", "Y"));
-    out.basis = parent.inverse() * source * out.basis;
-    if (!stage_node_->has_meta("USD_PARENT_MPU"))
-    {
-        const double authored_units = pxr::UsdGeomGetStageMetersPerUnit(stage_);
-        const real_t units = static_cast<real_t>(authored_units == 0.0 ? 0.01 : authored_units);
-        out.basis = out.basis.scaled(Vector3(units, units, units));
-    }
+    // Nested payload contents inherit the containing stage's conversion.
     return true;
 }
 

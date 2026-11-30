@@ -863,45 +863,14 @@ inline std::vector<godot::Node3D*> UsdStageConverter<types::TargetEngineGodot>::
     }
     else
     {
+        // Nested payload contents inherit the containing stage's conversion. USD composition
+        // does not apply the source asset's up-axis metadata as an additional rotation.
+        // We will only scale the converted nodes based on MPU if they are not part of a nested stage (via payload).
+        // The outer-stage branch above applies that MPU scaling through StageTransformMapping.
+        // This matches the expectations, that different MPU's in referenced stages/layers need to be adjusted with
+        // scaling of the prim, that refers a layer with different MPU setting.
         for (godot::Node3D* node: converted_entities)
-        {
-            // rotate and scale the converted nodes based on up-axis and MPU settings
-
-            if (StageUpAxis == pxr::UsdGeomTokens->z)
-            {
-                node->rotate_x(static_cast<float>(godot::Math::deg_to_rad(-90.0)));
-            }
-            else if (StageUpAxis == pxr::UsdGeomTokens->x)
-            {
-                node->rotate_z(static_cast<float>(godot::Math::deg_to_rad(90.0)));
-            }
-            // if this node represents a nested stage it contains metadata about the parents UP axis. In this case
-            // we will need to apply the "reverse" rotation of the parent to keep the correct orientation
-            if (has_parent_up_axis)
-            {
-                godot::String parent_up = OwningEntity->get_meta("USD_PARENT_UP");
-                std::string parent_up_str = std::string(parent_up.utf8().get_data());
-                if (parent_up_str == pxr::UsdGeomTokens->z.GetString())
-                {
-                    node->rotate_x(static_cast<float>(godot::Math::deg_to_rad(+90.0)));
-                }
-                else if (parent_up_str == pxr::UsdGeomTokens->x.GetString())
-                {
-                    node->rotate_z(static_cast<float>(godot::Math::deg_to_rad(-90.0)));
-                }
-            }
-
-            float mpu = static_cast<float>(StageMetersPerUnit);
-            // We will only scale the converted nodes based on MPU if they are not part of a nested stage (via payload).
-            // This matches the expectations, that different MPU's in referenced stages/layers need to be adjusted with
-            // scaling of the prim, that refers a layer with different MPU setting.
-            if (!has_parent_meters_per_unit)
-            {
-                godot::Vector3 scale = node->get_scale() * mpu;
-                node->set_scale(scale);
-            }
             idtxflow::collab::payload::record_stage_basis(node);
-        }
     }
 
     return converted_entities;
