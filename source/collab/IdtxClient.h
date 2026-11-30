@@ -175,7 +175,9 @@ class IdtxClient : public godot::Node, public idtxflow::net::CollabObserver
     // `ack_received` includes that ID and its kind in the result. Submission and
     // acknowledgement do not mean that the scene has finished applying the broadcast.
 
-    /// Create a prim under `parent_path`. `spec`:
+    /// Create a prim under `parent_path`; an empty path selects the bound stage's defaultPrim.
+    /// Empty-parent requests return zero without sending if no loaded bound stage/defaultPrim
+    /// path is available. Explicit paths (including "/").
     ///   { "type": String }                            built-in (e.g. "Cube"/"Plane")
     ///   { "reference_path": String, "payload": bool }  reference/payload holder
     ///   { "transform": Transform3D }                   optional raw parent-local placement

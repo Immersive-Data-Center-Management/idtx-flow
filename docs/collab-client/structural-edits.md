@@ -52,6 +52,10 @@ Godot `NodePath`, and there is no `/World` requirement. A valid selected parent
 might be `/Scene/Group`. Core validates whether the requested child can be placed
 there. It assigns the child name; callers must not predict that name.
 
+An empty `parent_path` uses the bound stage's defaultPrim; if unavailable, the
+call returns `0` without sending. Explicit `/` selects the pseudo-root. Placement
+remains USD-local to the resolved parent.
+
 | Create dictionary field | Meaning |
 |---|---|
 | `type: String` | One of `Xform`, `Cube`, `Sphere`, `Cone`, `Cylinder`, `Capsule`, `Plane` |
