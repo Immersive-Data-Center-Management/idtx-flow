@@ -37,6 +37,7 @@
 #include <idtxflow/utils/Logger.h>
 
 #include "TransformCodec.h"
+#include "StageTransformMapping.h"
 
 class UsdStageNode3D;
 
@@ -180,8 +181,12 @@ class StageBridge : public net::ports::IStageBridge, public pxr::TfWeakBase
     std::vector<ObservedEdit> finish_changes();
     void dispatch_changes(const std::vector<ObservedEdit>& edits);
 
-    bool author_to_usd(const std::string& prim_path, const godot::Transform3D& xform);
+    // Write only raw USD-local values; presentation is handled at the node boundary.
+    bool author_to_usd(const std::string& prim_path, const godot::Transform3D& raw);
     bool read_prim_transform(const std::string& prim_path, godot::Transform3D& out) const;
+    // Identity for ordinary children and nested payload content; actual converted
+    // root parentage, rather than defaultPrim identity, selects the outer map.
+    xform::StageTransformMapping root_mapping_for(const godot::Node3D* node) const;
 
     // The spine axis baked into the Godot basis at load time for this prim's
     // marked built-in Cone/Cylinder/Capsule visual, or SpineAxis::None when no

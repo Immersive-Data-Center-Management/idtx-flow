@@ -461,32 +461,36 @@ void StageBridge::author_transform(const net::model::PrimEdit& edit, bool extern
         return;
     }
     // The wire/USD value is raw (no spine-axis rotation). For an external edit,
-    // re-apply the load-time presentation rotation so both the USD author (which
-    // strips it back out) and the live node carry the same node-space transform
-    // the importer produced; a local edit already carries the node-space basis
-    // the live node holds, so it is authored as-is. This spine-axis adjustment
-    // requires a marked built-in visual. Payload carriers use their separate
-    // raw/display placement mapping instead of an ordinary visual-axis rotation.
-    Transform3D node_xform = gxform::prim_edit_to_transform(edit);
-    auto* carrier = stage_node_
-                        ? Object::cast_to<UsdStageNode3D>(stage_node_->find_prim_node(String(edit.prim_path.c_str())))
-                        : nullptr;
+    // author it directly and re-apply the load-time presentation rotation to the
+    // live node. A local edit already carries the node-space basis, so remove
+    // its display mapping before authoring. This spine-axis adjustment requires
+    // a marked built-in visual. Payload carriers use their separate raw/display
+    // placement mapping instead of an ordinary visual-axis rotation.
+    Transform3D raw = gxform::prim_edit_to_transform(edit);
+    Node3D* representation = stage_node_ ? stage_node_->find_prim_node(String(edit.prim_path.c_str())) : nullptr;
+    auto* carrier = Object::cast_to<UsdStageNode3D>(representation);
     const bool payload_carrier = carrier && gpayload::is_builtin_payload_carrier(*carrier);
-    const Transform3D payload_raw =
-        payload_carrier && !external ? gpayload::payload_from_display(*carrier, node_xform) : node_xform;
+    if (!external)
+    {
+        // Payload carriers first remove their separate raw/display placement mapping.
+        if (payload_carrier)
+            raw = gpayload::payload_from_display(*carrier, raw);
+        else
+        {
+            // Remove the stage-axis/unit conversion from converted roots.
+            raw = root_mapping_for(representation).to_usd(raw);
+            // Strip the load-time spine-axis presentation rotation from marked built-in
+            // Cone/Cylinder/Capsule visuals so USD stores the raw orientation. Unmarked
+            // representations receive no built-in spine-axis adjustment.
+            raw.basis = gxform::strip_spine_axis(raw.basis, spine_axis_for(edit.prim_path, representation));
+        }
+    }
     Transform3D observed_payload;
     if (!external && payload_carrier && gpayload::get_payload_placement(*carrier, observed_payload) &&
-        payload_raw.is_equal_approx(observed_payload))
+        raw.is_equal_approx(observed_payload))
         return;
-    if (external)
-    {
-        if (payload_carrier)
-            node_xform = gpayload::payload_to_display(*carrier, node_xform);
-        else
-            node_xform.basis = gxform::apply_spine_axis(node_xform.basis, spine_axis_for(edit.prim_path));
-    }
 
-    author_to_usd(edit.prim_path, node_xform);
+    author_to_usd(edit.prim_path, raw);
     if (!state->alive) return;
     if (payload_carrier && stage_node_)
     {
@@ -494,9 +498,9 @@ void StageBridge::author_transform(const net::model::PrimEdit& edit, bool extern
         if (carrier && gpayload::is_builtin_payload_carrier(*carrier))
         {
             if (external)
-                gpayload::update_payload_placement(*carrier, payload_raw);
+                gpayload::update_payload_placement(*carrier, raw);
             else
-                gpayload::record_payload_placement(*carrier, payload_raw);
+                gpayload::record_payload_placement(*carrier, raw);
         }
         if (!state->alive) return;
     }
@@ -507,7 +511,8 @@ void StageBridge::author_transform(const net::model::PrimEdit& edit, bool extern
     {
         // USD authoring can rebuild the lookup, so find the current node again after the write.
         Node3D* node = stage_node_->find_prim_node(String(edit.prim_path.c_str()));
-        if (node)
+        Transform3D node_xform;
+        if (node && read_display_transform(edit.prim_path, node, node_xform))
         {
             const uint64_t id = node->get_instance_id();
             const bool blocked = node->is_blocking_signals();
@@ -775,7 +780,7 @@ void StageBridge::author_set_active(const net::model::PrimEdit& edit)
     IDTX_LOG(IDTX_DEBUG, "authored active={} on '{}'", edit.active, edit.prim_path);
 }
 
-bool StageBridge::author_to_usd(const std::string& prim_path, const Transform3D& xform)
+bool StageBridge::author_to_usd(const std::string& prim_path, const Transform3D& raw)
 {
     const auto state = dispatch_state_;
     const pxr::UsdStageRefPtr stage = stage_;
@@ -821,12 +826,8 @@ bool StageBridge::author_to_usd(const std::string& prim_path, const Transform3D&
     bool reset_stack = false;
     std::vector<pxr::UsdGeomXformOp> ops = xformable.GetOrderedXformOps(&reset_stack);
 
-    // Strip the load-time spine-axis presentation rotation from marked built-in
-    // Cone/Cylinder/Capsule visuals so USD stores the raw orientation. Unmarked
-    // representations receive no built-in spine-axis adjustment. Payload carriers
-    // first remove their separate raw/display placement mapping.
-    Transform3D raw = payload_carrier ? gpayload::payload_from_display(*carrier, xform) : xform;
-    raw.basis = gxform::strip_spine_axis(raw.basis, spine_axis_for(prim_path));
+    // author_transform has removed local display presentation, or supplied an
+    // authoritative raw USD value. Matrix packing does not change stage units/axes.
     const pxr::GfMatrix4d m = transform_to_gfmatrix(raw);
 
     pxr::UsdGeomXformOp matrix_op;
@@ -910,6 +911,15 @@ bool StageBridge::read_prim_transform(const std::string& prim_path, Transform3D&
     return true;
 }
 
+xform::StageTransformMapping StageBridge::root_mapping_for(const Node3D* node) const
+{
+    if (!stage_ || !stage_node_ || !node || node->get_parent() != stage_node_ ||
+        stage_node_->has_meta("USD_PARENT_UP") || stage_node_->has_meta("USD_PARENT_MPU"))
+        return xform::StageTransformMapping('Y', 1.0);
+    return xform::StageTransformMapping(pxr::UsdGeomGetStageUpAxis(stage_).GetText()[0],
+                                        pxr::UsdGeomGetStageMetersPerUnit(stage_));
+}
+
 bool StageBridge::read_display_transform(const std::string& prim_path, Transform3D& out) const
 {
     if (!stage_node_) return false;
@@ -936,6 +946,11 @@ bool StageBridge::read_display_transform(const std::string& prim_path, Node3D* n
     out.basis = gxform::apply_spine_axis(out.basis, spine_axis_for(prim_path, node));
     if (node->get_parent() != stage_node_) return true;
 
+    if (!stage_node_->has_meta("USD_PARENT_UP") && !stage_node_->has_meta("USD_PARENT_MPU"))
+    {
+        out = root_mapping_for(node).to_display(out);
+        return true;
+    }
     // Stage conversion rotates/scales root bases while retaining their authored local origins.
     auto up_basis = [](const String& axis) {
         if (axis == "Z") return Basis(Vector3(1, 0, 0), Math::deg_to_rad(-90.0));
