@@ -114,8 +114,9 @@ Core protects its `defaultPrim` from deletion as a separate structural policy.
 
 ## Nested stages & sub-stage routing
 
-A referenced/payloaded sub-scene loads as its **own** `UsdStageNode3D`, rooted at
-`/`, with its **own** bridge, index, and `local_authoring` flag. Consequences:
+References compose into the containing stage. Payloads load as their **own**
+`UsdStageNode3D`, rooted at `/`, with their **own** bridge, index, and
+`local_authoring` flag. Consequences:
 
 - A prim inside a sub-scene is authored against the **nearest** ancestor stage
   node, so its edit lands in that sub-stage's layer (not the base stage's). Each
@@ -140,8 +141,8 @@ prim regardless of the typed-schema check.
 ### Payload placement and its support boundary
 
 `PayloadPlacement` separates the carrier's editable placement from the converted
-asset root so placement is applied once. It keeps up-axis and unit adjustments
-out of authored USD transforms. This supports **one nonanimated built-in Xform
+asset root so placement is applied once. It keeps the containing stage's axis/unit
+conversion out of authored USD transforms. This supports **one nonanimated built-in Xform
 root matching the source stage's Xform defaultPrim**, with any number of descendants,
 for initial loading and later creation in local or live stages. See
 [Behavior, limitations & gaps](usage.md#behavior-limitations--gaps) for other
