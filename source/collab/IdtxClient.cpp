@@ -1,5 +1,7 @@
 #include "IdtxClient.h"
 
+#include <limits>
+
 #include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/core/object.hpp>
@@ -8,6 +10,7 @@
 #include <idtxflow_godot/nodes/UsdStageNode3D.h>
 
 #include "stage_ops/TransformCodec.h"
+#include "stage_ops/AttributeCodec.h"
 #include <idtxflow/net/CollabComposition.h>
 #include <idtxflow/net/ports/IStageBridge.h>
 
@@ -17,7 +20,12 @@ namespace gxform = idtxflow::collab::xform;
 
 IdtxClient* IdtxClient::singleton_ = nullptr;
 
-IdtxClient::IdtxClient() = default;
+IdtxClient::IdtxClient()
+    : reload_(callable_mp(this, &IdtxClient::_on_node_reload_finished),
+              callable_mp(this, &IdtxClient::_on_node_reload_cancelled),
+              [this](const std::string& session_id) { engine_.reload_complete(session_id); })
+{
+}
 
 IdtxClient::~IdtxClient()
 {
@@ -104,6 +112,7 @@ void IdtxClient::_on_process_frame()
     // via the ticker: advances the auto-arm settle countdown. Outbound edits are
     // sent immediately in on_stage_changed, so there is no per-frame flush.
     if (ticker_) ticker_->fire();
+    reload_.poll();
 }
 
 void IdtxClient::_bootstrap_ticker()
@@ -300,6 +309,75 @@ void IdtxClient::unbind_session(const String& session_id)
     }
 
     bindings_.erase(sid);
+    // Nothing reports a reload of the unbound nodes any more; end it so the
+    // engine does not wait for it (no-op if the session itself has ended).
+    if (reload_.forget(sid)) engine_.reload_complete(sid);
+}
+
+int64_t IdtxClient::request_create_prim(const String& session_id, const String& parent_path, const Dictionary& spec)
+{
+    const std::string sid = session_id.utf8().get_data();
+    String resolved_parent = parent_path;
+    if (resolved_parent.is_empty())
+    {
+        const auto* stage = Object::cast_to<UsdStageNode3D>(bound_node(sid));
+        if (!stage || !stage->get_stage())
+        {
+            IDTX_LOG(IDTX_WARN,
+                     "Create parent unresolved for session '{}': no loaded bound stage; load and bind a "
+                     "stage or provide parent_path explicitly",
+                     sid);
+            return 0;
+        }
+        resolved_parent = stage->get_default_prim_path();
+        if (resolved_parent.is_empty())
+        {
+            IDTX_LOG(IDTX_WARN,
+                     "Create parent unresolved for session '{}': stage has no defaultPrim; provide "
+                     "parent_path explicitly (use '/' for a top-level prim)",
+                     sid);
+            return 0;
+        }
+    }
+
+    std::vector<idtxflow::net::model::PrimAttribute> attributes;
+    std::string attribute_error;
+    if (spec.has("attributes") &&
+        !idtxflow::collab::attributes::decode_attributes(spec["attributes"], attributes, attribute_error))
+    {
+        IDTX_LOG(IDTX_WARN, "Create attributes rejected: {}", attribute_error);
+        return 0;
+    }
+
+    // Unpack the caller's Variant spec into plain values; the engine builds the
+    // request and applies the reference-vs-type decision and the placement.
+    const bool is_reference = spec.has("reference_path");
+    const std::string reference_path = is_reference ? String(spec["reference_path"]).utf8().get_data() : std::string();
+    const bool is_payload = spec.has("payload") && static_cast<bool>(spec["payload"]);
+    const std::string prim_type = spec.has("type") ? String(spec["type"]).utf8().get_data() : std::string();
+
+    const bool has_transform = spec.has("transform");
+    idtxflow::net::model::Mat4 transform;
+    if (has_transform)
+    {
+        transform = gxform::transform_to_prim_edit(std::string(), static_cast<Transform3D>(spec["transform"])).matrix;
+    }
+
+    return static_cast<int64_t>(engine_.request_create_prim(sid, resolved_parent.utf8().get_data(), prim_type,
+                                                            is_reference, is_payload, reference_path, has_transform,
+                                                            transform, attributes));
+}
+
+int64_t IdtxClient::request_delete_prim(const String& session_id, const String& prim_path)
+{
+    return static_cast<int64_t>(
+        engine_.request_set_prim_active(session_id.utf8().get_data(), prim_path.utf8().get_data(), /*active=*/false));
+}
+
+int64_t IdtxClient::request_restore_prim(const String& session_id, const String& prim_path)
+{
+    return static_cast<int64_t>(
+        engine_.request_set_prim_active(session_id.utf8().get_data(), prim_path.utf8().get_data(), /*active=*/true));
 }
 
 void IdtxClient::attach_bridge(const std::string& session_id)
@@ -571,21 +649,72 @@ void IdtxClient::on_handshake(const std::string& sid, const std::string& path, c
 void IdtxClient::on_remote_edit(const std::string& session_id, const idtxflow::net::model::PrimEdit& edit,
                                 const std::string& from)
 {
-    // The engine already applied the edit to the session's stage; surface it for any UI.
+    // The engine already applied the edit to the session's stage; surface it for
+    // any UI. Only transform edits carry a meaningful transform payload — create
+    // and active-toggle edits reuse this callback but must not emit a bogus
+    // transform_broadcast_received (their rendering is driven by the stage bridge
+    // conversion/visibility path).
+    if (edit.kind != idtxflow::net::model::PrimEdit::Kind::Transform) return;
+
     emit_signal("transform_broadcast_received", String(session_id.c_str()), String(edit.prim_path.c_str()),
                 gxform::prim_edit_to_transform(edit), String(from.c_str()));
 }
 
 void IdtxClient::on_snapshot_complete(const std::string& session_id)
 {
-    // The join snapshot's prim edits were already applied via on_remote_edit; this
+    // The snapshot's prim edits were already applied via on_remote_edit; this
     // marks the boundary at which the stage holds the full current server state.
     emit_signal("snapshot_complete", String(session_id.c_str()));
 }
 
-void IdtxClient::on_ack(const std::string& session_id, bool ok, const std::string& error)
+void IdtxClient::on_layer_reloaded(const std::string& session_id, const std::string& usd_path,
+                                   const std::string& file_url)
 {
-    emit_signal("ack_received", String(session_id.c_str()), ok, String(error.c_str()));
+    emit_signal("layer_reloaded", String(session_id.c_str()), String(usd_path.c_str()));
+    reload_.reload_file(session_id, bound_node(session_id), file_url);
+}
+
+void IdtxClient::on_reconnected(const std::string& session_id)
+{
+    reload_.rebuild_session(session_id, bound_node(session_id));
+}
+
+Node* IdtxClient::bound_node(const std::string& session_id) const
+{
+    auto binding = bindings_.find(session_id);
+    return binding != bindings_.end() ? Object::cast_to<Node>(ObjectDB::get_instance(binding->second.node_id))
+                                      : nullptr;
+}
+
+void IdtxClient::_on_node_reload_finished(bool success, const String& session_id, int64_t node_id)
+{
+    reload_.on_node_finished(success, session_id, node_id);
+}
+
+void IdtxClient::_on_node_reload_cancelled(const String& session_id, int64_t node_id)
+{
+    reload_.on_node_cancelled(session_id, node_id);
+}
+
+void IdtxClient::on_ack(const std::string& session_id, uint64_t request_id,
+                        idtxflow::net::model::RequestKind request_kind, bool ok, const std::string& error)
+{
+    // Protocol IDs are unsigned; never expose an oversized peer value as a negative Godot ID.
+    if (request_id > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
+    {
+        IDTX_LOG(IDTX_DEBUG, "Ack request ID {} exceeds Godot's integer range; reporting zero/Unknown", request_id);
+        request_id = 0;
+        request_kind = idtxflow::net::model::RequestKind::Unknown;
+    }
+    emit_signal("ack_received", String(session_id.c_str()), static_cast<int64_t>(request_id),
+                static_cast<int64_t>(request_kind), ok, String(error.c_str()));
+}
+
+void IdtxClient::on_prim_created(const std::string& session_id, const std::string& prim_path, uint64_t request_id)
+{
+    if (request_id > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) request_id = 0;
+    emit_signal("prim_created", String(session_id.c_str()), String(prim_path.c_str()),
+                static_cast<int64_t>(request_id));
 }
 
 void IdtxClient::on_socket_error(const std::string& session_id, const std::string& code, const std::string& message)
@@ -604,6 +733,13 @@ void IdtxClient::on_disconnected(const std::string& session_id, idtxflow::net::m
 void IdtxClient::_bind_methods()
 {
     using namespace godot;
+
+    BIND_ENUM_CONSTANT(REQUEST_KIND_UNKNOWN);
+    BIND_ENUM_CONSTANT(REQUEST_KIND_TRANSFORM);
+    BIND_ENUM_CONSTANT(REQUEST_KIND_CREATE_PRIM);
+    BIND_ENUM_CONSTANT(REQUEST_KIND_DELETE_PRIM);
+    BIND_ENUM_CONSTANT(REQUEST_KIND_RESTORE_PRIM);
+    BIND_ENUM_CONSTANT(REQUEST_KIND_SNAPSHOT);
 
     ClassDB::bind_method(D_METHOD("set_base_url", "url"), &IdtxClient::set_base_url);
     ClassDB::bind_method(D_METHOD("get_base_url"), &IdtxClient::get_base_url);
@@ -642,6 +778,12 @@ void IdtxClient::_bind_methods()
     ClassDB::bind_method(D_METHOD("bind_session", "session_id", "stage_node", "remote"), &IdtxClient::bind_session);
     ClassDB::bind_method(D_METHOD("unbind_session", "session_id"), &IdtxClient::unbind_session);
 
+    ClassDB::bind_method(D_METHOD("request_create_prim", "session_id", "parent_path", "spec"),
+                         &IdtxClient::request_create_prim);
+    ClassDB::bind_method(D_METHOD("request_delete_prim", "session_id", "prim_path"), &IdtxClient::request_delete_prim);
+    ClassDB::bind_method(D_METHOD("request_restore_prim", "session_id", "prim_path"),
+                         &IdtxClient::request_restore_prim);
+
     // Internal trampolines: dispatcher drain, per-frame tick, and the deferred
     // ticker bootstrap (all call_deferred / signal targets).
     ClassDB::bind_method(D_METHOD("_drain_dispatch"), &IdtxClient::_drain_dispatch);
@@ -656,8 +798,13 @@ void IdtxClient::_bind_methods()
                           PropertyInfo(Variant::STRING, "prim_path"), PropertyInfo(Variant::TRANSFORM3D, "xform"),
                           PropertyInfo(Variant::STRING, "from_client_id")));
     ADD_SIGNAL(MethodInfo("snapshot_complete", PropertyInfo(Variant::STRING, "session_id")));
+    ADD_SIGNAL(MethodInfo("layer_reloaded", PropertyInfo(Variant::STRING, "session_id"),
+                          PropertyInfo(Variant::STRING, "usd_path")));
     ADD_SIGNAL(MethodInfo("ack_received", PropertyInfo(Variant::STRING, "session_id"),
+                          PropertyInfo(Variant::INT, "request_id"), PropertyInfo(Variant::INT, "request_kind"),
                           PropertyInfo(Variant::BOOL, "ok"), PropertyInfo(Variant::STRING, "error")));
+    ADD_SIGNAL(MethodInfo("prim_created", PropertyInfo(Variant::STRING, "session_id"),
+                          PropertyInfo(Variant::STRING, "prim_path"), PropertyInfo(Variant::INT, "request_id")));
     ADD_SIGNAL(MethodInfo("socket_error", PropertyInfo(Variant::STRING, "session_id"),
                           PropertyInfo(Variant::STRING, "code"), PropertyInfo(Variant::STRING, "message")));
     ADD_SIGNAL(MethodInfo("socket_disconnected", PropertyInfo(Variant::STRING, "session_id"),

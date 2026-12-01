@@ -1,28 +1,50 @@
 #include "StageBridge.h"
 
 #include <cmath>
-#include <unordered_set>
+#include <algorithm>
 #include <vector>
 
 #include <godot_cpp/classes/node.hpp>
+#include <godot_cpp/classes/node3d.hpp>
 #include <godot_cpp/core/object.hpp>
 
 #include <pxr/base/gf/matrix4d.h>
 #include <pxr/base/tf/weakPtr.h>
+#include <pxr/base/vt/array.h>
+#include <pxr/base/vt/value.h>
+#include <pxr/usd/sdf/attributeSpec.h>
+#include <pxr/usd/sdf/changeBlock.h>
+#include <pxr/usd/sdf/layer.h>
+#include <pxr/usd/sdf/path.h>
+#include <pxr/usd/sdf/payload.h>
+#include <pxr/usd/sdf/primSpec.h>
+#include <pxr/usd/sdf/reference.h>
+#include <pxr/usd/sdf/schema.h>
+#include <pxr/usd/sdf/types.h>
+#include <pxr/usd/sdf/valueTypeName.h>
 #include <pxr/usd/usd/prim.h>
+#include <pxr/usd/usd/primDefinition.h>
 #include <pxr/usd/usd/editContext.h>
 #include <pxr/usd/usdGeom/xformable.h>
 #include <pxr/usd/usdGeom/cone.h>
 #include <pxr/usd/usdGeom/cylinder.h>
+#include <pxr/usd/usdGeom/capsule.h>
 #include <pxr/usd/usdGeom/tokens.h>
+#include <pxr/usd/usdGeom/metrics.h>
 
+#include <idtxflow/resolver/UsdAssetPath.h>
+#include <idtxflow/stage_ops/AttributeCodec.h>
 #include <idtxflow_godot/nodes/IUsdNode3D.h>
 #include <idtxflow_godot/nodes/UsdStageNode3D.h>
-#include <idtxflow/net/model/ConventionMath.h>
 
 #include "TransformCodec.h"
+#include "PayloadPlacement.h"
+#include "PayloadAttributes.h"
+#include "StageActivityController.h"
+#include "StageAttributeController.h"
 
 namespace gxform = idtxflow::collab::xform;
+namespace gpayload = idtxflow::collab::payload;
 
 using namespace godot;
 
@@ -35,15 +57,14 @@ namespace
 // Godot Transform3D -> USD GfMatrix4d.
 //
 // The engine transform is first laid out as a wire matrix (row-major: Godot
-// Basis row i -> wire row i, translation in the last row) via the shared
-// transform codec, then converted to the USD convention by the single-sourced
-// transpose helper, and finally copied into GfMatrix4d
+// Basis column i -> wire row i, translation in the last row) via the shared
+// transform codec, then copied directly into GfMatrix4d. Protocol cells already
+// use USD row-vector math; the engine adapter owns the transpose.
 pxr::GfMatrix4d transform_to_gfmatrix(const Transform3D& t)
 {
     net::model::PrimEdit e;
     gxform::transform_to_prim_edit(std::string(), t, e);
-    const net::model::Mat4 usd = net::model::usd_from_wire(e.matrix);
-    const auto& u = usd.m;
+    const auto& u = e.matrix.m;
     pxr::GfMatrix4d m(1.0);
     m[0][0] = u[0];
     m[0][1] = u[1];
@@ -64,9 +85,9 @@ pxr::GfMatrix4d transform_to_gfmatrix(const Transform3D& t)
     return m;
 }
 
-// USD GfMatrix4d -> Godot Transform3D (Y-up).
+// USD GfMatrix4d -> Godot Transform3D (raw local transform).
 //
-// USD rows map directly onto the Godot Basis rows (the engine consumes USD's stored orientation as-is on read).
+// USD basis rows become Godot basis columns because Godot and USD use opposite vector conventions.
 Transform3D gfmatrix_to_transform(const pxr::GfMatrix4d& m)
 {
     Basis basis(Vector3((real_t)m[0][0], (real_t)m[0][1], (real_t)m[0][2]),
@@ -75,6 +96,15 @@ Transform3D gfmatrix_to_transform(const pxr::GfMatrix4d& m)
     Vector3 origin((real_t)m[3][0], (real_t)m[3][1], (real_t)m[3][2]);
     return Transform3D(basis, origin);
 }
+
+// Readback uses the wire convention on both sides, without primitive presentation rotations.
+bool same_matrix(const net::model::Mat4& left, const net::model::Mat4& right)
+{
+    for (size_t index = 0; index < left.m.size(); ++index)
+        if (!(std::abs(left.m[index] - right.m[index]) <= 1e-9)) return false;
+    return true;
+}
+
 } // namespace
 
 StageBridge::StageBridge(UsdStageNode3D* stage_node, pxr::UsdStageRefPtr stage, EditTarget edit_target)
@@ -86,11 +116,14 @@ StageBridge::StageBridge(UsdStageNode3D* stage_node, pxr::UsdStageRefPtr stage, 
 
 StageBridge::~StageBridge()
 {
+    dispatch_state_->alive = false;
+    ++dispatch_state_->sink_revision;
     revoke_listener();
 }
 
 void StageBridge::build_index()
 {
+    auto previous = std::move(tracked_);
     tracked_.clear();
     if (!stage_node_)
     {
@@ -108,9 +141,9 @@ void StageBridge::build_index()
         {
             Node* child = n->get_child(i);
 
-            // A nested UsdStageNode3D is a referenced sub-stage with its own stage
-            // and child-relative paths. Track the sub-stage node itself (it is a
-            // reference prim in THIS stage, so moving it as a whole syncs), but do
+            // A nested UsdStageNode3D is a reference/payload sub-stage with its own stage
+            // and child-relative paths. Track the sub-stage node itself (it is an
+            // asset holder in THIS stage, so moving it as a whole syncs), but do
             // not descend into its subtree.
             const bool is_sub_stage = (Object::cast_to<UsdStageNode3D>(child) != nullptr);
             if (!is_sub_stage) stack.push_back(child);
@@ -123,12 +156,25 @@ void StageBridge::build_index()
             if (prim_path.is_empty()) continue;
 
             // Skip the stage's placement root (its defaultPrim, e.g. "/World"):
-            // display-only transform, never synced.
+            // excluded from the broadcast index; explicit local authoring has its own policy.
             if (is_stage_root(std::string(prim_path.utf8().get_data()))) continue;
 
             Tracked t;
             t.node_id = n3d->get_instance_id();
-            tracked_[std::string(prim_path.utf8().get_data())] = t;
+            const std::string key(prim_path.utf8().get_data());
+            const auto old = previous.find(key);
+            if (old != previous.end() && old->second.node_id == t.node_id && old->second.has_observation)
+            {
+                t.observed = old->second.observed;
+                t.has_observation = old->second.has_observation;
+            }
+            else
+            {
+                net::model::PrimEdit initial;
+                t.has_observation = read_prim(key, initial);
+                if (t.has_observation) t.observed = initial.matrix;
+            }
+            tracked_[key] = t;
         }
     }
 
@@ -155,35 +201,169 @@ void StageBridge::revoke_listener()
 void StageBridge::_on_objects_changed(const pxr::UsdNotice::ObjectsChanged& notice,
                                       const pxr::UsdStageWeakPtr& /*sender*/)
 {
-    // Ignore changes we are authoring ourselves (loopback suppression). The
-    // engine owns the remote/armed gating; this bridge only reports genuine,
-    // externally-triggered stage changes for tracked prims.
-    if (suppress_broadcast_) return;
-    if (!on_changed_) return;
     // Ignore notices arriving while the stage is being released.
     if (!stage_ || !stage_->GetRootLayer()) return;
-
-    // One authored Set emits several paths within a single notice (the attribute
-    // path and its prim path) and USD may follow with a second info-only notice;
-    // without coalescing, the same prim would be reported — and broadcast —
-    // multiple times for one edit. De-dupe by prim key for this dispatch.
-    std::unordered_set<std::string> reported;
-    auto consider = [&](const pxr::SdfPath& path) {
+    // CollabEngine decides whether a change can be sent. Collect notices during
+    // our own writes so Godot node updates and raw transform reads use the
+    // completed USD state.
+    const auto state = dispatch_state_;
+    auto observe = [&](const pxr::SdfPath& path) {
         const pxr::SdfPath prim_path = path.IsPropertyPath() ? path.GetPrimPath() : path;
-        const std::string key = prim_path.GetString();
-        const bool is_tracked = tracked_.find(key) != tracked_.end();
-        if (tracked_.find(key) == tracked_.end()) return;
-        if (!reported.insert(key).second) return;
-
-        net::model::PrimEdit edit;
-        if (!read_prim(key, edit)) return;
-        on_changed_(edit);
+        if (prim_path.IsPrimPath()) pending_transforms_.insert(prim_path.GetString());
+        if (path.IsPropertyPath())
+        {
+            const auto name = path.GetName();
+            if (name != "xformOpOrder" && name.rfind("xformOp:", 0) != 0)
+                pending_attributes_[prim_path.GetString()].insert(name);
+        }
     };
+    // Copy notice paths because the notice is temporary and can arrive
+    // before a transform write has finished.
+    for (const pxr::SdfPath& path: notice.GetResyncedPaths())
+    {
+        if (path.IsPrimPath()) pending_resyncs_.insert(path);
+        observe(path);
+    }
+    for (const pxr::SdfPath& path: notice.GetChangedInfoOnlyPaths())
+        observe(path);
+    if (state->authoring) return;
 
-    for (const pxr::SdfPath& p: notice.GetResyncedPaths())
-        consider(p);
-    for (const pxr::SdfPath& p: notice.GetChangedInfoOnlyPaths())
-        consider(p);
+    std::vector<ObservedEdit> edits;
+    {
+        AuthoringScope scope(state);
+        edits = finish_changes();
+        if (!state->alive) return;
+    }
+    dispatch_changes(edits);
+}
+
+void StageBridge::reconcile_structural(const std::set<pxr::SdfPath>& paths)
+{
+    if (!stage_node_ || !stage_) return;
+    const auto state = dispatch_state_;
+
+    // Missing active representations are converted; retained content keeps its runtime settings.
+    for (const pxr::SdfPath& prim_path: paths)
+    {
+        if (!prim_path.IsPrimPath()) continue;
+        const std::string key = prim_path.GetString();
+        pxr::UsdPrim prim = stage_->GetPrimAtPath(prim_path);
+        if (prim && prim.IsActive() && !stage_node_->find_prim_node(String(key.c_str())))
+        {
+            stage_node_->convert_prim_subtree(String(key.c_str()));
+            if (!state->alive) return;
+            // An asynchronous carrier's temporary transform is initialization, not a local placement edit.
+            flush_transform_notifications(key);
+        }
+        if (!state->alive) return;
+    }
+    stage_node_->get_activity_controller().reconcile();
+}
+
+void StageBridge::flush_transform_notifications(const std::string& prim_path)
+{
+    if (!stage_node_) return;
+    const auto state = dispatch_state_;
+    std::vector<uint64_t> node_ids;
+    const pxr::SdfPath root(prim_path);
+    for (const auto& item: tracked_)
+        if (pxr::SdfPath(item.first).HasPrefix(root)) node_ids.push_back(item.second.node_id);
+    // A placement root is deliberately absent from the broadcast index.
+    if (Node3D* node = stage_node_->find_prim_node(String(prim_path.c_str())))
+        node_ids.push_back(node->get_instance_id());
+    for (uint64_t id: node_ids)
+    {
+        Node3D* node = Object::cast_to<Node3D>(ObjectDB::get_instance(id));
+        if (!node || !node->is_inside_tree()) continue;
+        UsdStageNode3D* owner = nullptr;
+        for (Node* parent = node->get_parent(); parent; parent = parent->get_parent())
+        {
+            owner = Object::cast_to<UsdStageNode3D>(parent);
+            if (owner) break;
+        }
+        if (owner != stage_node_) continue;
+        node->force_update_transform();
+        if (!state->alive) return;
+    }
+}
+
+std::vector<StageBridge::ObservedEdit> StageBridge::finish_changes()
+{
+    const auto state = dispatch_state_;
+    while (!pending_resyncs_.empty())
+    {
+        std::set<pxr::SdfPath> paths;
+        paths.swap(pending_resyncs_);
+        reconcile_structural(paths);
+        if (!state->alive) return {};
+        for (auto it = inactive_attributes_.begin(); it != inactive_attributes_.end();)
+        {
+            const auto prim = stage_->GetPrimAtPath(pxr::SdfPath(it->first));
+            if (prim && prim.IsActive())
+            {
+                pending_attributes_[it->first].insert(it->second.begin(), it->second.end());
+                it = inactive_attributes_.erase(it);
+            }
+            else
+                ++it;
+        }
+    }
+
+    std::map<std::string, std::set<std::string>> attributes;
+    attributes.swap(pending_attributes_);
+    for (const auto& [path, names]: attributes)
+    {
+        refresh_attributes(path, names);
+        if (!state->alive) return {};
+    }
+
+    // One authored Set can emit several paths within a single notice (the attribute
+    // path and its prim path) and USD may follow with a second info-only notice.
+    // Group those paths by prim and compare with its last recorded transform
+    // so repeated notices for the same value do not produce repeated reports.
+    std::set<std::string> paths;
+    paths.swap(pending_transforms_);
+    std::vector<ObservedEdit> edits;
+    for (const std::string& path: paths)
+    {
+        net::model::PrimEdit edit;
+        if (!read_prim(path, edit)) continue;
+        auto tracked = tracked_.find(path);
+        if (tracked == tracked_.end()) continue;
+        const bool changed = tracked->second.has_observation && !same_matrix(tracked->second.observed, edit.matrix);
+        tracked->second.observed = edit.matrix;
+        tracked->second.has_observation = true;
+        if (stage_node_)
+        {
+            Node3D* node = stage_node_->find_prim_node(String(path.c_str()));
+            if (node && node->get_instance_id() == tracked->second.node_id)
+                stage_node_->get_activity_controller().confirm_node(node, true);
+        }
+        if (changed && stage_node_ && stage_node_->get_activity_controller().allows_local(String(path.c_str())))
+            edits.push_back({std::move(edit), tracked->second.node_id});
+    }
+    return edits;
+}
+
+void StageBridge::dispatch_changes(const std::vector<ObservedEdit>& edits)
+{
+    const auto state = dispatch_state_;
+    const uint64_t revision = state->sink_revision;
+    const OnChanged sink = on_changed_;
+    if (!sink) return;
+    // A callback can destroy this bridge or install a different callback.
+    for (const auto& edit: edits)
+    {
+        if (!state->alive || state->sink_revision != revision) return;
+        if (!stage_node_ || !stage_node_->get_activity_controller().allows_local(String(edit.edit.prim_path.c_str())))
+            continue;
+        Node3D* node = stage_node_->find_prim_node(String(edit.edit.prim_path.c_str()));
+        IUsdNode3D* usd = IUsdNode3D::from_node(node);
+        if (!node || node->is_queued_for_deletion() || node->get_instance_id() != edit.node_id || !usd ||
+            usd->get_stage_node() != stage_node_)
+            continue;
+        sink(edit.edit);
+    }
 }
 
 bool StageBridge::read_prim(const std::string& prim_path, net::model::PrimEdit& out) const
@@ -194,91 +374,461 @@ bool StageBridge::read_prim(const std::string& prim_path, net::model::PrimEdit& 
     return true;
 }
 
-void StageBridge::author_local_edit(const net::model::PrimEdit& edit)
+void StageBridge::author_edit(const net::model::PrimEdit& edit, net::ports::EditOrigin origin)
 {
-    // This IS the local change we want to broadcast, so do not suppress: authoring
-    // trips the TfNotice listener, which reports it back through on_changed_.
-    if (suppress_broadcast_) return;
-    author_to_usd(edit.prim_path, gxform::prim_edit_to_transform(edit));
+    const auto state = dispatch_state_;
+    // Node notifications can call back into authoring while an edit is still
+    // running. Ignore those nested calls until the current edit finishes.
+    if (state->authoring) return;
+    // Keep our own USD and Godot updates from starting another edit. Both origins
+    // collect notices until the write finishes. Local reports changed transforms;
+    // External updates the recorded values without reporting them. The per-kind
+    // helpers below do not control this guard.
+    const bool external = (origin == net::ports::EditOrigin::External);
+    if (!external && edit.kind == net::model::PrimEdit::Kind::Transform &&
+        (!stage_node_ || !stage_node_->get_activity_controller().allows_local(String(edit.prim_path.c_str()))))
+    {
+        if (stage_node_)
+            stage_node_->get_activity_controller().reject_node(
+                stage_node_->find_prim_node(String(edit.prim_path.c_str())));
+        return;
+    }
+    std::vector<ObservedEdit> edits;
+    {
+        AuthoringScope scope(state);
+        switch (edit.kind)
+        {
+        case net::model::PrimEdit::Kind::Transform:
+            author_transform(edit, external);
+            break;
+        case net::model::PrimEdit::Kind::CreatePrim:
+            author_create(edit);
+            break;
+        case net::model::PrimEdit::Kind::SetActive:
+            author_set_active(edit);
+            break;
+        case net::model::PrimEdit::Kind::SetAttributes:
+            author_attributes(edit);
+            break;
+        }
+        if (!state->alive) return;
+        edits = finish_changes();
+        if (!state->alive) return;
+    }
+    // Remember external values for later comparisons without reporting them as local changes.
+    if (!external) dispatch_changes(edits);
 }
 
-void StageBridge::apply_remote_edit(const net::model::PrimEdit& edit)
+void StageBridge::author_transform(const net::model::PrimEdit& edit, bool external)
 {
-    auto it = tracked_.find(edit.prim_path);
-
-    // Suppress the TfNotice our authoring will trigger so the remote change is not
-    // echoed straight back out.
-    suppress_broadcast_ = true;
-
-    // The wire/USD value is raw (no spine-axis rotation). Re-apply the
-    // load-time presentation rotation so both the USD author (which strips it back
-    // out) and the live node carry the same node-space transform the importer
-    // produced. No-op for prim types without a baked spine axis.
-    const xform::SpineAxis axis = spine_axis_for(edit.prim_path);
-    Transform3D node_xform = gxform::prim_edit_to_transform(edit);
-    node_xform.basis = gxform::apply_spine_axis(node_xform.basis, axis);
-
-    author_to_usd(edit.prim_path, node_xform);
-    if (it != tracked_.end())
+    const auto state = dispatch_state_;
+    // A pruned descendant has no UsdPrim, but its authoritative state must survive ancestor restoration.
+    if (external && stage_ && stage_node_ && !stage_->GetPrimAtPath(pxr::SdfPath(edit.prim_path)) &&
+        String(stage_node_->get_activity_controller().query(String(edit.prim_path.c_str()), false)["status"]) ==
+            "ancestor_blocked")
     {
-        // Resolve the stored ObjectID to a live node. ObjectDB::get_instance()
-        // returns null if the node has been freed. Prevents dangling pointer issues.
-        Node3D* node = Object::cast_to<Node3D>(ObjectDB::get_instance(it->second.node_id));
-        if (node)
+        const auto layer = edit_target_ == EditTarget::RootLayer ? stage_->GetRootLayer() : stage_->GetSessionLayer();
+        const pxr::SdfPath path(edit.prim_path);
+        const Transform3D raw = gxform::prim_edit_to_transform(edit);
+        bool authored = false;
         {
-            node->set_block_signals(true);
-            node->set_transform(node_xform);
-            node->set_block_signals(false);
+            const pxr::SdfChangeBlock block;
+            const auto spec = pxr::SdfCreatePrimInLayer(layer, path);
+            if (!spec) return;
+            auto matrix = layer->GetAttributeAtPath(path.AppendProperty(pxr::TfToken("xformOp:transform")));
+            if (!matrix)
+                matrix = pxr::SdfAttributeSpec::New(spec, "xformOp:transform", pxr::SdfValueTypeNames->Matrix4d);
+            auto order = layer->GetAttributeAtPath(path.AppendProperty(pxr::TfToken("xformOpOrder")));
+            if (!order)
+                order = pxr::SdfAttributeSpec::New(spec, "xformOpOrder", pxr::SdfValueTypeNames->TokenArray,
+                                                   pxr::SdfVariabilityUniform);
+            authored = matrix && order && matrix->GetTypeName() == pxr::SdfValueTypeNames->Matrix4d &&
+                       order->GetTypeName() == pxr::SdfValueTypeNames->TokenArray &&
+                       matrix->SetDefaultValue(pxr::VtValue(transform_to_gfmatrix(raw))) &&
+                       order->SetDefaultValue(pxr::VtValue(pxr::VtTokenArray{pxr::TfToken("xformOp:transform")}));
+        }
+        if (!state->alive || !authored) return;
+        // Pruned prims cannot be read through UsdPrim until restoration, so advance their raw baseline here.
+        if (auto tracked = tracked_.find(edit.prim_path); tracked != tracked_.end())
+        {
+            tracked->second.observed = gxform::transform_to_prim_edit(edit.prim_path, raw).matrix;
+            tracked->second.has_observation = true;
+        }
+        if (auto* carrier =
+                Object::cast_to<UsdStageNode3D>(stage_node_->find_prim_node(String(edit.prim_path.c_str())));
+            carrier && gpayload::is_builtin_payload_carrier(*carrier))
+            gpayload::record_payload_placement(*carrier, raw);
+        return;
+    }
+    // The wire/USD value is raw (no spine-axis rotation). For an external edit,
+    // author it directly and re-apply the load-time presentation rotation to the
+    // live node. A local edit already carries the node-space basis, so remove
+    // its display mapping before authoring. This spine-axis adjustment requires
+    // a marked built-in visual. Payload carriers use their separate raw/display
+    // placement mapping instead of an ordinary visual-axis rotation.
+    Transform3D raw = gxform::prim_edit_to_transform(edit);
+    Node3D* representation = stage_node_ ? stage_node_->find_prim_node(String(edit.prim_path.c_str())) : nullptr;
+    auto* carrier = Object::cast_to<UsdStageNode3D>(representation);
+    const bool payload_carrier = carrier && gpayload::is_builtin_payload_carrier(*carrier);
+    if (!external)
+    {
+        // Payload carriers first remove their separate raw/display placement mapping.
+        if (payload_carrier)
+            raw = gpayload::payload_from_display(*carrier, raw);
+        else
+        {
+            // Remove the stage-axis/unit conversion from converted roots.
+            raw = root_mapping_for(representation).to_usd(raw);
+            // Strip the load-time spine-axis presentation rotation from marked built-in
+            // Cone/Cylinder/Capsule visuals so USD stores the raw orientation. Unmarked
+            // representations receive no built-in spine-axis adjustment.
+            raw.basis = gxform::strip_spine_axis(raw.basis, spine_axis_for(edit.prim_path, representation));
         }
     }
+    Transform3D observed_payload;
+    if (!external && payload_carrier && gpayload::get_payload_placement(*carrier, observed_payload) &&
+        raw.is_equal_approx(observed_payload))
+        return;
 
-    suppress_broadcast_ = false;
+    author_to_usd(edit.prim_path, raw);
+    if (!state->alive) return;
+    if (payload_carrier && stage_node_)
+    {
+        carrier = Object::cast_to<UsdStageNode3D>(stage_node_->find_prim_node(String(edit.prim_path.c_str())));
+        if (carrier && gpayload::is_builtin_payload_carrier(*carrier))
+        {
+            if (external)
+                gpayload::update_payload_placement(*carrier, raw);
+            else
+                gpayload::record_payload_placement(*carrier, raw);
+        }
+        if (!state->alive) return;
+    }
+
+    // Mirror the authored transform onto the live node only for external edits;
+    // a local edit originates from the node, which already holds this transform.
+    if (external && stage_node_ && !payload_carrier)
+    {
+        // USD authoring can rebuild the lookup, so find the current node again after the write.
+        Node3D* node = stage_node_->find_prim_node(String(edit.prim_path.c_str()));
+        Transform3D node_xform;
+        if (node && read_display_transform(edit.prim_path, node, node_xform))
+        {
+            const uint64_t id = node->get_instance_id();
+            const bool blocked = node->is_blocking_signals();
+            node->set_block_signals(true);
+            node->set_transform(node_xform);
+            if (!state->alive) return;
+            // Transform callbacks may free this node before its signal state is restored.
+            // Resolve the captured ObjectID to a live node. ObjectDB::get_instance()
+            // returns null if the node has been freed. Prevents dangling pointer issues.
+            node = Object::cast_to<Node3D>(ObjectDB::get_instance(id));
+            if (node) node->set_block_signals(blocked);
+            // Deliver pending transform notifications while our own node updates
+            // are still prevented from starting another edit.
+            flush_transform_notifications(edit.prim_path);
+        }
+    }
+    if (external && state->alive && stage_node_)
+        stage_node_->get_activity_controller().confirm_node(stage_node_->find_prim_node(String(edit.prim_path.c_str())),
+                                                            true);
 }
 
-bool StageBridge::author_to_usd(const std::string& prim_path, const Transform3D& xform)
+void StageBridge::author_attributes(const net::model::PrimEdit& edit)
+{
+    if (!stage_) return;
+    const auto layer = edit_target_ == EditTarget::RootLayer ? stage_->GetRootLayer() : stage_->GetSessionLayer();
+    std::vector<stage_ops::PreparedAttribute> prepared;
+    std::string error;
+    const pxr::SdfPath path(edit.prim_path);
+    if (!stage_ops::prepare_attributes(stage_, layer, path, edit.attributes, prepared, error))
+    {
+        IDTX_LOG(IDTX_WARN, "Ignored attribute batch for '{}': {}", edit.prim_path, error);
+        return;
+    }
+    const pxr::SdfChangeBlock block;
+    if (!stage_ops::author_attributes(layer, path, prepared))
+        IDTX_LOG(IDTX_WARN, "Could not author attribute batch for '{}'", edit.prim_path);
+    // Repeated values and pruned descendants need not produce a USD property notice.
+    for (const auto& item: prepared)
+        pending_attributes_[edit.prim_path].insert(item.name);
+}
+
+void StageBridge::refresh_attributes(const std::string& path, const std::set<std::string>& names)
+{
+    if (!stage_ || !stage_node_) return;
+    const auto state = dispatch_state_;
+    const auto prim = stage_->GetPrimAtPath(pxr::SdfPath(path));
+    if (!prim || !prim.IsActive())
+    {
+        inactive_attributes_[path].insert(names.begin(), names.end());
+        return;
+    }
+    const auto tracked = tracked_.find(path);
+    Node3D* node = tracked != tracked_.end() ? Object::cast_to<Node3D>(ObjectDB::get_instance(tracked->second.node_id))
+                                             : stage_node_->find_prim_node(String(path.c_str()));
+    if (!node) return;
+    const uint64_t id = node->get_instance_id();
+    if (auto* carrier = Object::cast_to<UsdStageNode3D>(node))
+    {
+        gpayload::update_attributes(*carrier, names);
+        return;
+    }
+    StageAttributeController::refresh(prim, node, names);
+    if (!state->alive) return;
+    node = Object::cast_to<Node3D>(ObjectDB::get_instance(id));
+    if (!node) return;
+    if (names.count("axis") && spine_axis_for(path, node) != gxform::SpineAxis::None)
+    {
+        Transform3D display;
+        if (read_display_transform(path, node, display))
+        {
+            const bool blocked = node->is_blocking_signals();
+            node->set_block_signals(true);
+            node->set_transform(display);
+            if (!state->alive) return;
+            node = Object::cast_to<Node3D>(ObjectDB::get_instance(id));
+            if (!node) return;
+            node->set_block_signals(blocked);
+            flush_transform_notifications(path);
+            if (!state->alive) return;
+        }
+    }
+    node = Object::cast_to<Node3D>(ObjectDB::get_instance(id));
+    // finish_changes confirms indexed prims once. Only placement roots are absent from that index.
+    if (node && names.count("axis") && is_stage_root(path))
+        stage_node_->get_activity_controller().confirm_node(node, true);
+}
+
+void StageBridge::author_create(const net::model::PrimEdit& edit)
+{
+    // The stage may have been released between the inbound message being queued
+    // and applied; bail rather than touch a dead stage.
+    if (!stage_ || !stage_->GetRootLayer()) return;
+    // A create is either a typed built-in prim or a typeless reference holder;
+    // nothing to author otherwise.
+    if (edit.prim_type.empty() && !edit.has_ref) return;
+
+    const pxr::SdfPath path(edit.prim_path);
+    if (!path.IsPrimPath()) return;
+
+    // Keep the optional source prim separate from the asset identifier passed to the resolver.
+    idtxflow::resolver::ParsedAssetTarget asset_target;
+    if (edit.has_ref && !idtxflow::resolver::ParseAssetTarget(edit.reference_path, asset_target))
+    {
+        IDTX_LOG(IDTX_WARN, "author_create: invalid asset/prim target '{}' for '{}'", edit.reference_path,
+                 edit.prim_path);
+        return;
+    }
+
+    // Reject an unusable asset anchor before a partial holder can enter composition.
+    // Anonymous session layers have no asset directory; wire-relative arcs belong to the owning root.
+    const std::string arc_asset =
+        edit.has_ref ? idtxflow::resolver::AnchorAssetFilePath(asset_target.asset_identifier, stage_->GetRootLayer(),
+                                                               stage_->GetPathResolverContext())
+                     : std::string();
+    if (edit.has_ref && arc_asset.empty())
+    {
+        IDTX_LOG(IDTX_WARN,
+                 "author_create: cannot anchor asset '{}' for '{}'; open the owning stage from a file/URI or supply an "
+                 "absolute asset identifier",
+                 edit.reference_path, edit.prim_path);
+        return;
+    }
+
+    // Author into the same layer inbound transforms use (session by default), so
+    // the local copy mirrors the server's state without touching the opened root
+    // layer unless RootLayer was requested.
+    pxr::SdfLayerHandle target_layer =
+        (edit_target_ == EditTarget::RootLayer) ? stage_->GetRootLayer() : stage_->GetSessionLayer();
+
+    // Convert dedicated shape fields into attributes, then merge the broadcast's
+    // attribute list, replacing entries with the same name.
+    std::vector<net::model::PrimAttribute> attributes;
+    auto dimension = [&](const char* name, bool present, double value) {
+        if (!present) return;
+        net::model::PrimAttribute attribute;
+        attribute.name = name;
+        attribute.type_name = "double";
+        attribute.value.doubles = {value};
+        attributes.push_back(std::move(attribute));
+    };
+    if (!edit.has_ref)
+    {
+        dimension("size", edit.has_size, edit.size);
+        dimension("height", edit.has_height, edit.height);
+        dimension("radius", edit.has_radius, edit.radius);
+        dimension("width", edit.has_width, edit.width);
+        dimension("length", edit.has_length, edit.length);
+        if (edit.has_axis)
+        {
+            net::model::PrimAttribute axis;
+            axis.name = "axis";
+            axis.type_name = "token";
+            axis.value.strings = {edit.axis};
+            attributes.push_back(std::move(axis));
+        }
+    }
+    for (const auto& attribute: edit.attributes)
+    {
+        attributes.erase(std::remove_if(attributes.begin(), attributes.end(),
+                                        [&](const auto& item) { return item.name == attribute.name; }),
+                         attributes.end());
+        attributes.push_back(attribute);
+    }
+    std::vector<stage_ops::PreparedAttribute> prepared;
+    std::string error;
+    if (!stage_ops::prepare_attributes(stage_, target_layer, path, attributes, prepared, error, edit.prim_type))
+    {
+        IDTX_LOG(IDTX_WARN, "Ignored Create attributes for '{}': {}", edit.prim_path, error);
+        return;
+    }
+    if (!target_layer || !target_layer->PermissionToEdit()) return;
+    const auto state = dispatch_state_;
+    // Batch the initial prim, arc, attribute and placement writes at the Sdf level;
+    // avoid UsdStage::DefinePrim inside a change block. Convert nodes only after
+    // this authoring call finishes, including the reference-schema adjustment below.
+    {
+        const pxr::SdfChangeBlock block;
+        const auto spec = pxr::SdfCreatePrimInLayer(target_layer, path);
+        if (!spec) return;
+        spec->SetSpecifier(pxr::SdfSpecifierDef);
+        // Asset holders are locally typeless; the referenced content supplies the
+        // composed type. Built-in prims receive their schema type explicitly.
+        if (edit.has_ref)
+        {
+            if (edit.ref_kind == net::model::PrimEdit::RefKind::Payload)
+                spec->GetPayloadList().GetExplicitItems() = {pxr::SdfPayload(arc_asset, asset_target.target_prim)};
+            else
+                spec->GetReferenceList().GetExplicitItems() = {pxr::SdfReference(arc_asset, asset_target.target_prim)};
+        }
+        else
+            spec->SetTypeName(pxr::TfToken(edit.prim_type));
+        if (!stage_ops::author_attributes(target_layer, path, prepared))
+            IDTX_LOG(IDTX_WARN, "Could not author Create defaults for '{}'", edit.prim_path);
+        for (const auto& item: prepared)
+            pending_attributes_[edit.prim_path].insert(item.name);
+
+        // Create placement is already raw parent-local USD. Resolve it to a matrix
+        // without applying or stripping a presentation-axis rotation; visual
+        // conversion applies that correction later. This placement remains
+        // independent of generic matrix attributes.
+        if (edit.has_create_transform)
+        {
+            auto matrix = target_layer->GetAttributeAtPath(path.AppendProperty(pxr::TfToken("xformOp:transform")));
+            if (!matrix)
+                matrix = pxr::SdfAttributeSpec::New(spec, "xformOp:transform", pxr::SdfValueTypeNames->Matrix4d);
+            auto order = target_layer->GetAttributeAtPath(path.AppendProperty(pxr::UsdGeomTokens->xformOpOrder));
+            if (!order)
+                order = pxr::SdfAttributeSpec::New(spec, "xformOpOrder", pxr::SdfValueTypeNames->TokenArray,
+                                                   pxr::SdfVariabilityUniform);
+            if (matrix && order && matrix->GetTypeName() == pxr::SdfValueTypeNames->Matrix4d &&
+                order->GetTypeName() == pxr::SdfValueTypeNames->TokenArray)
+            {
+                matrix->SetDefaultValue(pxr::VtValue(transform_to_gfmatrix(
+                    gxform::to_transform(edit.create_is_matrix, edit.create_matrix, edit.create_separate))));
+                order->SetDefaultValue(pxr::VtValue(pxr::VtTokenArray{pxr::TfToken("xformOp:transform")}));
+            }
+        }
+    }
+    if (!state->alive) return;
+    // A new reference is typeless until its arc composes. Preserve the schema flags before conversion.
+    if (edit.has_ref && !prepared.empty())
+    {
+        const auto prim = stage_->GetPrimAtPath(path);
+        if (prim)
+        {
+            const auto& definition = prim.GetPrimDefinition();
+            const pxr::SdfChangeBlock block;
+            for (const auto& item: prepared)
+                if (const auto declared = definition.GetAttributeDefinition(pxr::TfToken(item.name));
+                    declared && declared.GetTypeName() == item.type)
+                    if (const auto attribute =
+                            target_layer->GetAttributeAtPath(path.AppendProperty(pxr::TfToken(item.name))))
+                    {
+                        attribute->SetCustom(false);
+                        attribute->SetInfo(pxr::SdfFieldKeys->Variability, pxr::VtValue(declared.GetVariability()));
+                    }
+        }
+    }
+    if (!state->alive) return;
+    IDTX_LOG(IDTX_DEBUG, "authored create of {} '{}'", edit.has_ref ? "reference" : edit.prim_type.c_str(),
+             edit.prim_path);
+}
+
+void StageBridge::author_set_active(const net::model::PrimEdit& edit)
+{
+    if (!stage_ || !stage_->GetRootLayer()) return;
+
+    const pxr::SdfPath path(edit.prim_path);
+    // GetPrimAtPath returns inactive prims too, so this also finds a prim that was
+    // already soft-deleted (needed to restore it with active=true).
+    pxr::UsdPrim prim = stage_->GetPrimAtPath(path);
+    if (!prim)
+    {
+        IDTX_LOG(IDTX_DEBUG, "author_set_active: prim not found '{}'", edit.prim_path);
+        return;
+    }
+
+    pxr::SdfLayerHandle target_layer =
+        (edit_target_ == EditTarget::RootLayer) ? stage_->GetRootLayer() : stage_->GetSessionLayer();
+
+    // The resulting resync notice drives retained runtime suspension/restoration through
+    // reconcile_structural.
+    pxr::UsdEditContext edit_ctx(stage_, target_layer);
+    prim.SetActive(edit.active);
+    IDTX_LOG(IDTX_DEBUG, "authored active={} on '{}'", edit.active, edit.prim_path);
+}
+
+bool StageBridge::author_to_usd(const std::string& prim_path, const Transform3D& raw)
 {
     IDTX_LOG(IDTX_INFO, "Authoring to USD requested for prim: '{}'", prim_path);
+    const auto state = dispatch_state_;
+    const pxr::UsdStageRefPtr stage = stage_;
+    const EditTarget edit_target = edit_target_;
     // The stage may have been released (node left the tree) between an inbound
     // edit being queued and applied; bail rather than touch a dead stage.
-    if (!stage_ || !stage_->GetRootLayer())
+    if (!stage || !stage->GetRootLayer())
     {
         IDTX_LOG(IDTX_DEBUG, "author_to_usd bail: stage released");
         return false;
     }
 
     const pxr::SdfPath sdf_path(prim_path);
-    pxr::UsdPrim prim = stage_->GetPrimAtPath(sdf_path);
+    pxr::UsdPrim prim = stage->GetPrimAtPath(sdf_path);
     if (!prim)
     {
         IDTX_LOG(IDTX_DEBUG, "author_to_usd bail: prim not found '{}'", prim_path);
         return false;
     }
 
-    // A prim that holds a reference/payload is authored as a typeless `def` whose
+    // A prim that holds a reference/payload can have a local typeless `def` whose
     // local transform (the arc's placement in the referencing layer) still lives
-    // on this prim. Such a prim is not an xformable by schema type, yet carries a
-    // valid xformOpOrder, so author onto it as well; only bail when there is no
-    // transform to drive at all.
+    // on this prim. When the composed prim is not xformable by schema type, it
+    // may still carry a valid xformOpOrder, so author onto it as well. A marked
+    // payload carrier also permits an initial placement without an existing order;
+    // only bail when there is no transform or supported representation to drive.
     pxr::UsdGeomXformable xformable(prim);
-    if (!xformable && !prim.HasAttribute(pxr::UsdGeomTokens->xformOpOrder))
+    const auto* carrier =
+        stage_node_ ? Object::cast_to<UsdStageNode3D>(stage_node_->find_prim_node(String(prim_path.c_str()))) : nullptr;
+    const bool payload_carrier = carrier && gpayload::is_builtin_payload_carrier(*carrier);
+    if (!xformable && !prim.HasAttribute(pxr::UsdGeomTokens->xformOpOrder) && !payload_carrier)
     {
         IDTX_LOG(IDTX_DEBUG, "author_to_usd bail: no transform to author '{}'", prim_path);
         return false;
     }
 
     // Non-destructive by default: overrides go to the session layer, leaving the
-    // opened file untouched unless RootLayer was requested.
+    // opened root layer untouched unless RootLayer was requested.
     pxr::SdfLayerHandle target_layer =
-        (edit_target_ == EditTarget::RootLayer) ? stage_->GetRootLayer() : stage_->GetSessionLayer();
-    pxr::UsdEditContext edit_ctx(stage_, target_layer);
+        (edit_target == EditTarget::RootLayer) ? stage->GetRootLayer() : stage->GetSessionLayer();
+    pxr::UsdEditContext edit_ctx(stage, target_layer);
 
     bool reset_stack = false;
     std::vector<pxr::UsdGeomXformOp> ops = xformable.GetOrderedXformOps(&reset_stack);
 
-    // Strip the load-time spine-axis presentation rotation (Cone/Cylinder) so USD
-    // stores the raw orientation. No-op for every other prim type.
-    Transform3D raw = xform;
-    raw.basis = gxform::strip_spine_axis(raw.basis, spine_axis_for(prim_path));
+    // author_transform has removed local display presentation, or supplied an
+    // authoritative raw USD value. Matrix packing does not change stage units/axes.
     const pxr::GfMatrix4d m = transform_to_gfmatrix(raw);
 
     pxr::UsdGeomXformOp matrix_op;
@@ -293,7 +843,9 @@ bool StageBridge::author_to_usd(const std::string& prim_path, const Transform3D&
     if (!matrix_op)
     {
         xformable.ClearXformOpOrder();
+        if (!state->alive) return false;
         matrix_op = xformable.AddTransformOp();
+        if (!state->alive) return false;
     }
     else
     {
@@ -323,7 +875,7 @@ bool StageBridge::author_to_usd(const std::string& prim_path, const Transform3D&
     }
     matrix_op.Set(m);
     IDTX_LOG(IDTX_DEBUG, "authored xform on '{}' (target={})", prim_path,
-             edit_target_ == EditTarget::RootLayer ? "root" : "session");
+             edit_target == EditTarget::RootLayer ? "root" : "session");
     return true;
 }
 
@@ -341,11 +893,18 @@ bool StageBridge::read_prim_transform(const std::string& prim_path, Transform3D&
     pxr::UsdPrim prim = stage_->GetPrimAtPath(pxr::SdfPath(prim_path));
     if (!prim) return false;
     pxr::UsdGeomXformable xformable(prim);
-    // A typeless reference/payload holder carries a valid local transform via its
-    // xformOpOrder even though it is not an xformable by schema type; read it so
+    // A reference/payload holder may carry a valid local transform via its
+    // xformOpOrder even when the composed prim is not xformable by schema type; read it so
     // the holder's placement can be reported. GetLocalTransformation works
-    // regardless of the typed-schema check.
-    if (!xformable && !prim.HasAttribute(pxr::UsdGeomTokens->xformOpOrder)) return false;
+    // regardless of the typed-schema check. Without an order or xformable schema,
+    // a marked payload carrier may supply its stored raw placement.
+    if (!xformable && !prim.HasAttribute(pxr::UsdGeomTokens->xformOpOrder))
+    {
+        const auto* carrier =
+            stage_node_ ? Object::cast_to<UsdStageNode3D>(stage_node_->find_prim_node(String(prim_path.c_str())))
+                        : nullptr;
+        return carrier && gpayload::get_payload_placement(*carrier, out);
+    }
     pxr::GfMatrix4d local(1.0);
     bool resets = false;
     if (!xformable.GetLocalTransformation(&local, &resets)) return false;
@@ -353,27 +912,75 @@ bool StageBridge::read_prim_transform(const std::string& prim_path, Transform3D&
     return true;
 }
 
+xform::StageTransformMapping StageBridge::root_mapping_for(const Node3D* node) const
+{
+    if (!stage_ || !stage_node_ || !node || node->get_parent() != stage_node_ ||
+        stage_node_->has_meta("USD_PARENT_UP") || stage_node_->has_meta("USD_PARENT_MPU"))
+        return xform::StageTransformMapping('Y', 1.0);
+    return xform::StageTransformMapping(pxr::UsdGeomGetStageUpAxis(stage_).GetText()[0],
+                                        pxr::UsdGeomGetStageMetersPerUnit(stage_));
+}
+
+bool StageBridge::read_display_transform(const std::string& prim_path, Transform3D& out) const
+{
+    if (!stage_node_) return false;
+    return read_display_transform(prim_path, stage_node_->find_prim_node(String(prim_path.c_str())), out);
+}
+
+bool StageBridge::read_display_transform(const std::string& prim_path, Node3D* node, Transform3D& out) const
+{
+    if (!stage_node_ || !stage_ || !node || !read_prim_transform(prim_path, out)) return false;
+    if (auto* carrier = Object::cast_to<UsdStageNode3D>(node);
+        carrier && gpayload::is_builtin_payload_carrier(*carrier))
+    {
+        out = gpayload::payload_to_display(*carrier, out);
+        return true;
+    }
+
+    // A normalized payload root carries fixed presentation; editable placement belongs to its carrier.
+    const Dictionary placement = gpayload::state(stage_node_);
+    if (bool(placement.get("ready", false)) && String(placement.get("root_path", "")) == String(prim_path.c_str()))
+    {
+        out = Transform3D(static_cast<Basis>(placement["presentation"]), Vector3());
+        return true;
+    }
+    out.basis = gxform::apply_spine_axis(out.basis, spine_axis_for(prim_path, node));
+    if (node->get_parent() != stage_node_) return true;
+
+    if (!stage_node_->has_meta("USD_PARENT_UP") && !stage_node_->has_meta("USD_PARENT_MPU"))
+    {
+        out = root_mapping_for(node).to_display(out);
+        return true;
+    }
+    // Nested payload contents inherit the containing stage's conversion.
+    return true;
+}
+
 xform::SpineAxis StageBridge::spine_axis_for(const std::string& prim_path) const
 {
-    // Only Cone and Cylinder are imported via toTransform(matrix, axis), with a
-    // baked spine-axis presentation rotation; every other prim type bakes none.
-    // Keep this in sync with StageConverter's Cone/Cylinder branches and with
-    // UsdGodotTypeConverter::toTransform.
+    // Built-in Cone, Cylinder and Capsule visuals are imported via toTransform(matrix, axis),
+    // with a baked spine-axis presentation rotation. Keep this in sync with
+    // StageConverter's Cone/Cylinder/Capsule branches and UsdGodotTypeConverter::toTransform.
     //
-    // Why the bake exists: USD's Cone/Cylinder store their spine direction in an
-    // `axis` attribute (x/y/z) with no matrix rotation, but Godot's CylinderMesh is
-    // fixed to the Y axis, so the loader rotates the node basis to compensate. This
-    // strip/re-apply is the exact inverse of that, so the two MUST be enabled as a
-    // matched pair, gated on the same prim types.
+    // Why the bake exists: USD's Cone/Cylinder/Capsule store their axis direction in
+    // an `axis` attribute (x/y/z) with no matrix rotation, but Godot's CylinderMesh
+    // and CapsuleMesh have a fixed Y spine, so the loader rotates the node basis to
+    // compensate. This strip/re-apply is the exact inverse of that, so the two MUST
+    // be enabled as a matched pair, gated on the same marked visual representations.
+    // Plane uses resource orientation and does not carry this node-axis presentation.
     //
-    // Capsule is intentionally not handled here: no UsdGeomCapsule converter
-    // (StageConverter has no Cone/Cylinder-style branch for it) With no loader bake there is nothing
-    // to invert, so adding a branch now would be dead code that becomes a latent +/-90 deg
-    // bug the moment a real UsdGeomCapsule node exists without a matching bake.
-    // TODO: add `IsA<pxr::UsdGeomCapsule>()` here only once StageConverter
-    // converts Capsule via toTransform(matrix, axis) (Godot's CapsuleMesh is Y-fixed too,
-    // so it will need the same rot_z(+90)/rot_x(+90) bake)
-    if (!stage_) return xform::SpineAxis::None;
+    // Schema identity also covers colliders, payload carriers and custom representations.
+    // Only a marked built-in visual permits inversion of a node-axis rotation.
+    if (!stage_ || !stage_node_) return xform::SpineAxis::None;
+    return spine_axis_for(prim_path, stage_node_->find_prim_node(String(prim_path.c_str())));
+}
+
+xform::SpineAxis StageBridge::spine_axis_for(const std::string& prim_path, const Node3D* node) const
+{
+    if (!stage_ || !stage_node_ || !node) return xform::SpineAxis::None;
+    const Variant presentation = node->get_meta(IUsdNode3D::BUILTIN_SPINE_AXIS_META, false);
+    if (presentation.get_type() != Variant::BOOL || !static_cast<bool>(presentation)) return xform::SpineAxis::None;
+
     pxr::UsdPrim prim = stage_->GetPrimAtPath(pxr::SdfPath(prim_path));
     if (!prim) return xform::SpineAxis::None;
 
@@ -382,14 +989,16 @@ xform::SpineAxis StageBridge::spine_axis_for(const std::string& prim_path) const
         pxr::UsdGeomCone(prim).GetAxisAttr().Get(&axis);
     else if (prim.IsA<pxr::UsdGeomCylinder>())
         pxr::UsdGeomCylinder(prim).GetAxisAttr().Get(&axis);
+    else if (prim.IsA<pxr::UsdGeomCapsule>())
+        pxr::UsdGeomCapsule(prim).GetAxisAttr().Get(&axis);
     else
         return xform::SpineAxis::None;
 
     if (axis == pxr::UsdGeomTokens->x) return xform::SpineAxis::X;
     if (axis == pxr::UsdGeomTokens->z) return xform::SpineAxis::Z;
     if (axis == pxr::UsdGeomTokens->y) return xform::SpineAxis::Y;
-    // GetAxisAttr().Get() returns the schema fallback (Z) when unauthored, so for a
-    // Cone/Cylinder axis is always x/y/z; this is only reached if that ever changes.
+    // GetAxisAttr().Get() returns the schema fallback (Z) when unauthored.
+    // Invalid authored axis tokens cannot establish a supported presentation convention.
     return xform::SpineAxis::None;
 }
 
