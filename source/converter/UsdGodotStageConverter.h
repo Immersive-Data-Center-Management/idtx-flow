@@ -33,6 +33,7 @@
 #include "nodes/UsdMultiMeshInstanceNode3D.h"
 #include "nodes/UsdRestDatasourceNode3D.h"
 #include "stage_ops/PayloadPlacement.h"
+#include "stage_ops/StageTransformMapping.h"
 #include "stage_ops/PayloadAttributes.h"
 #include "BuiltinGeometryPresentation.h"
 
@@ -845,44 +846,62 @@ inline std::vector<godot::Node3D*> UsdStageConverter<types::TargetEngineGodot>::
     // scaling based on the authored up-axis and meters-per-units in the stage
     // This seems to be a much more performant way of aligning the whole stage to Godot's coordinate system and
     // orientation compared to re-calculating each individual mesh and it's transforms
-    for (godot::Node3D* node: converted_entities)
+    const bool has_parent_up_axis = OwningEntity && OwningEntity->has_meta("USD_PARENT_UP");
+    const bool has_parent_meters_per_unit = OwningEntity && OwningEntity->has_meta("USD_PARENT_MPU");
+    const bool is_nested_stage = has_parent_up_axis || has_parent_meters_per_unit;
+
+    if (!is_nested_stage)
     {
-        // rotate and scale the converted nodes based on up-axis and MPU settings
+        // Outer converted roots carry the complete stage-to-Godot mapping.
+        // Children inherit it once; scene placement remains on the owning stage node.
+        const idtxflow::collab::xform::StageTransformMapping mapping(StageUpAxis.GetText()[0], StageMetersPerUnit);
+        for (godot::Node3D* node: converted_entities)
+        {
+            node->set_transform(mapping.to_display(node->get_transform()));
+            idtxflow::collab::payload::record_stage_basis(node);
+        }
+    }
+    else
+    {
+        for (godot::Node3D* node: converted_entities)
+        {
+            // rotate and scale the converted nodes based on up-axis and MPU settings
 
-        if (StageUpAxis == pxr::UsdGeomTokens->z)
-        {
-            node->rotate_x(static_cast<float>(godot::Math::deg_to_rad(-90.0)));
-        }
-        else if (StageUpAxis == pxr::UsdGeomTokens->x)
-        {
-            node->rotate_z(static_cast<float>(godot::Math::deg_to_rad(90.0)));
-        }
-        // if this node represents a nested stage it contains metadata about the parents UP axis. In this case
-        // we will need to apply the "reverse" rotation of the parent to keep the correct orientation
-        if (OwningEntity && OwningEntity->has_meta("USD_PARENT_UP"))
-        {
-            godot::String parent_up = OwningEntity->get_meta("USD_PARENT_UP");
-            std::string parent_up_str = std::string(parent_up.utf8().get_data());
-            if (parent_up_str == pxr::UsdGeomTokens->z.GetString())
+            if (StageUpAxis == pxr::UsdGeomTokens->z)
             {
-                node->rotate_x(static_cast<float>(godot::Math::deg_to_rad(+90.0)));
+                node->rotate_x(static_cast<float>(godot::Math::deg_to_rad(-90.0)));
             }
-            else if (parent_up_str == pxr::UsdGeomTokens->x.GetString())
+            else if (StageUpAxis == pxr::UsdGeomTokens->x)
             {
-                node->rotate_z(static_cast<float>(godot::Math::deg_to_rad(-90.0)));
+                node->rotate_z(static_cast<float>(godot::Math::deg_to_rad(90.0)));
             }
-        }
+            // if this node represents a nested stage it contains metadata about the parents UP axis. In this case
+            // we will need to apply the "reverse" rotation of the parent to keep the correct orientation
+            if (has_parent_up_axis)
+            {
+                godot::String parent_up = OwningEntity->get_meta("USD_PARENT_UP");
+                std::string parent_up_str = std::string(parent_up.utf8().get_data());
+                if (parent_up_str == pxr::UsdGeomTokens->z.GetString())
+                {
+                    node->rotate_x(static_cast<float>(godot::Math::deg_to_rad(+90.0)));
+                }
+                else if (parent_up_str == pxr::UsdGeomTokens->x.GetString())
+                {
+                    node->rotate_z(static_cast<float>(godot::Math::deg_to_rad(-90.0)));
+                }
+            }
 
-        float mpu = static_cast<float>(StageMetersPerUnit);
-        // We will only scale the converted nodes based on MPU if they are not part of a nested stage (via payload).
-        // This matches the expectations, that different MPU's in referenced stages/layers need to be adjusted with
-        // scaling of the prim, that refers a layer with different MPU setting.
-        if (!OwningEntity || !OwningEntity->has_meta("USD_PARENT_MPU"))
-        {
-            godot::Vector3 scale = node->get_scale() * mpu;
-            node->set_scale(scale);
+            float mpu = static_cast<float>(StageMetersPerUnit);
+            // We will only scale the converted nodes based on MPU if they are not part of a nested stage (via payload).
+            // This matches the expectations, that different MPU's in referenced stages/layers need to be adjusted with
+            // scaling of the prim, that refers a layer with different MPU setting.
+            if (!has_parent_meters_per_unit)
+            {
+                godot::Vector3 scale = node->get_scale() * mpu;
+                node->set_scale(scale);
+            }
+            idtxflow::collab::payload::record_stage_basis(node);
         }
-        idtxflow::collab::payload::record_stage_basis(node);
     }
 
     return converted_entities;
