@@ -30,7 +30,7 @@ struct Current
 Current current(UsdStageNode3D& carrier, const pxr::UsdStageRefPtr& loaded)
 {
     Current result;
-    if (!is_builtin_payload_carrier(carrier) || !carrier.has_meta(metadata)) return result;
+    if (!carrier.has_meta(metadata)) return result;
     result.data = carrier.get_meta(metadata);
     if (godot::String(result.data.get("uri", "")) != carrier.get_stage_uri()) return result;
     for (auto* parent = carrier.get_parent(); parent; parent = parent->get_parent())

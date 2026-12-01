@@ -564,8 +564,7 @@ void StageBridge::refresh_attributes(const std::string& path, const std::set<std
                                              : stage_node_->find_prim_node(String(path.c_str()));
     if (!node) return;
     const uint64_t id = node->get_instance_id();
-    if (auto* carrier = Object::cast_to<UsdStageNode3D>(node);
-        carrier && gpayload::is_builtin_payload_carrier(*carrier))
+    if (auto* carrier = Object::cast_to<UsdStageNode3D>(node))
     {
         gpayload::update_attributes(*carrier, names);
         return;
