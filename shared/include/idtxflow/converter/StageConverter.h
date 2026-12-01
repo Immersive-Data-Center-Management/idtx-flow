@@ -46,6 +46,7 @@
 #include <pxr/usd/usdGeom/plane.h>
 #include <pxr/usd/usdGeom/mesh.h>
 #include <pxr/usd/usdPhysics/collisionAPI.h>
+#include <pxr/usd/usdPhysics/meshCollisionAPI.h>
 #include <pxr/usd/pcp/layerStack.h>
 #include <pxr/usd/pcp/layerStackIdentifier.h>
 
@@ -653,6 +654,8 @@ class UsdStageConverter
 
         pxr::TfToken purpose;
 
+        IDTX_LOG(IDTX_INFO, "Prim Is here");
+
         // Handle colliders for prims with purpose `guide`, which are not rendered visually.
         // only UsdGeomImageable and those inheriting from it, like UsdGeomGprim, have GetPurposeAttr(),
         // so the usdGprim variable is used here
@@ -670,6 +673,28 @@ class UsdStageConverter
             double height;
             double radius;
             double size;
+
+            IDTX_LOG(IDTX_INFO, "Prim has collision with guide");
+            if (!axisAttribute.Get(&axis)) axis = pxr::TfToken("");
+            if (!radiusAttribute.Get(&radius)) radius = 0.0;
+            if (!heightAttribute.Get(&height)) height = 0.0;
+            if (!sizeAttribute.Get(&size)) size = 0.0;
+
+            pxr::GfVec3f main_axis = pxr::GfVec3f(0);
+
+            // Define main axis
+            if (axis == pxr::UsdGeomTokens->x)
+            {
+                main_axis = pxr::GfVec3f::XAxis();
+            }
+            else if (axis == pxr::UsdGeomTokens->y)
+            {
+                main_axis = pxr::GfVec3f::YAxis();
+            }
+            else if (axis == pxr::UsdGeomTokens->z)
+            {
+                main_axis = pxr::GfVec3f::ZAxis();
+            }
 
             if (usdPrim.IsA<pxr::UsdGeomCube>())
             {
@@ -691,32 +716,21 @@ class UsdStageConverter
             {
                 shape = pxr::UsdGeomTokens->Plane;
             }
+            else if (usdPrim.IsA<pxr::UsdGeomMesh>() && usdPrim.HasAPI<pxr::UsdPhysicsMeshCollisionAPI>())
+            {
+                IDTX_LOG(IDTX_INFO, "Prim is UsdGeomMesh");
+                pxr::UsdGeomMesh usdMesh(usdPrim);
+                std::vector<MeshDescription<typename UsdMeshConverter<TargetEngine>::MeshDataType>> meshDescriptions =
+                    meshConverter.Convert(usdMesh);
+
+                return ConvertCollisionMesh(TypeConverter::toTransform(matrix, axis), types, main_axis,
+                                            meshDescriptions);
+            }
             else
             {
                 IDTX_LOG(IDTX_WARN, "Prim {} with `guide` purpose has unsupported collision shape",
                          usdPrim.GetPath().GetText());
                 return nullptr;
-            }
-
-            if (!axisAttribute.Get(&axis)) axis = pxr::TfToken("");
-            if (!radiusAttribute.Get(&radius)) radius = 0.0;
-            if (!heightAttribute.Get(&height)) height = 0.0;
-            if (!sizeAttribute.Get(&size)) size = 0.0;
-
-            pxr::GfVec3f main_axis = pxr::GfVec3f(0);
-
-            // Define main axis
-            if (axis == pxr::UsdGeomTokens->x)
-            {
-                main_axis = pxr::GfVec3f::XAxis();
-            }
-            else if (axis == pxr::UsdGeomTokens->y)
-            {
-                main_axis = pxr::GfVec3f::YAxis();
-            }
-            else if (axis == pxr::UsdGeomTokens->z)
-            {
-                main_axis = pxr::GfVec3f::ZAxis();
             }
 
             return ConvertCollision(TypeConverter::toTransform(matrix, axis), shape, types, main_axis, height, radius,
@@ -960,6 +974,17 @@ class UsdStageConverter
                                                       const pxr::TfToken shape, const pxr::VtArray<pxr::TfToken> types,
                                                       const pxr::GfVec3f axis, const double height, const double radius,
                                                       const double size);
+
+    /**
+     * Convert a collision prim mesh to a static collider
+     * @param transform The transform of the collider mesh
+     * @param types The type of the collider (static, interaction, etc.)
+     * @param axis The authored main axis
+     * @param meshDescription The detailed description of the mesh, prepared for game engine specific implementation
+     */
+    typename Types::ConvertedEntity* ConvertCollisionMesh(
+        const typename Types::Transform& transform, const pxr::VtArray<pxr::TfToken> types, const pxr::GfVec3f axis,
+        const std::vector<MeshDescription<typename UsdMeshConverter<TargetEngine>::MeshDataType>>& meshDescriptions);
 
     /**
      * Convert a Mesh

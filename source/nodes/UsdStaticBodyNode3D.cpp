@@ -10,6 +10,8 @@
 #include <godot_cpp/classes/world_boundary_shape3d.hpp>
 #include <godot_cpp/classes/collision_object3d.hpp>
 #include <godot_cpp/classes/collision_shape3d.hpp>
+#include <godot_cpp/classes/convex_polygon_shape3d.hpp>
+#include <godot_cpp/classes/array_mesh.hpp>
 #include <godot_cpp/classes/scene_tree.hpp>
 #include <pxr/base/tf/token.h>
 
@@ -32,7 +34,7 @@ static const std::unordered_map<std::string, UsdStaticBodyNode3D::ShapeType> kSh
     {"Capsule", UsdStaticBodyNode3D::ShapeType::SHAPE_CAPSULE},
     {"Cylinder", UsdStaticBodyNode3D::ShapeType::SHAPE_CYLINDER},
     {"Plane", UsdStaticBodyNode3D::ShapeType::SHAPE_WORLD_BOUNDARY},
-    // At the moment only simple primitives are supported. Mesh colliders are currently out of scope.
+    {"Mesh", UsdStaticBodyNode3D::ShapeType::SHAPE_MESH},
 };
 
 // Wrapper shape for inspector display
@@ -54,6 +56,9 @@ void UsdStaticBodyNode3D::set_collision_shape_int(const int shape)
         break;
     case 4:
         set_collision_shape("Plane");
+        break;
+    case 5:
+        set_collision_shape("Mesh");
         break;
     default:
         IDTX_LOG(IDTX_WARN, "Could not create collision shape since it looks to be unsupported!");
@@ -162,6 +167,17 @@ Ref<Shape3D> UsdStaticBodyNode3D::create_collision_shape(const ShapeType& shape)
         return world_boundary_shape;
     }
 
+    case SHAPE_MESH: {
+        Ref<ConvexPolygonShape3D> convex_polygon_shape;
+        if (mesh_.is_valid())
+        {
+            convex_polygon_shape = mesh_->create_convex_shape(true, false);
+            convex_polygon_shape->set_local_to_scene(true);
+            convex_polygon_shape->set_name(convex_polygon_shape->get_scene_unique_id());
+            return convex_polygon_shape;
+        }
+    }
+
     default:
         return {};
     }
@@ -256,4 +272,10 @@ void UsdStaticBodyNode3D::_bind_methods()
     ADD_PROPERTY(
         PropertyInfo(Variant::FLOAT, "size", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_READ_ONLY | PROPERTY_USAGE_DEFAULT),
         "set_size", "get_size");
+
+    ClassDB::bind_method(D_METHOD("set_mesh", "mesh"), &UsdStaticBodyNode3D::set_mesh);
+    ClassDB::bind_method(D_METHOD("get_mesh"), &UsdStaticBodyNode3D::get_mesh);
+    ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "mesh", PROPERTY_HINT_RESOURCE_TYPE, "ArrayMesh",
+                              PROPERTY_USAGE_READ_ONLY | PROPERTY_USAGE_DEFAULT),
+                 "set_mesh", "get_mesh");
 }

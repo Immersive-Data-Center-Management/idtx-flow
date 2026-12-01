@@ -30,7 +30,8 @@ class UsdStaticBodyNode3D : public godot::StaticBody3D, public IUsdNode3D
         SHAPE_SPHERE,
         SHAPE_CAPSULE,
         SHAPE_CYLINDER,
-        SHAPE_WORLD_BOUNDARY
+        SHAPE_WORLD_BOUNDARY,
+        SHAPE_MESH
     };
 
     enum InteractionType
@@ -169,6 +170,16 @@ class UsdStaticBodyNode3D : public godot::StaticBody3D, public IUsdNode3D
         return collision_shape_;
     }
 
+    void set_mesh(const godot::Ref<godot::ArrayMesh> mesh)
+    {
+        mesh_ = mesh;
+    }
+
+    godot::Ref<godot::ArrayMesh> get_mesh() const
+    {
+        return mesh_;
+    }
+
     /**
      * Creates and returns a Godot collision shape resource
      * based on the given ShapeType.
@@ -197,6 +208,7 @@ class UsdStaticBodyNode3D : public godot::StaticBody3D, public IUsdNode3D
     float height_;
     float radius_;
     float size_;
+    godot::Ref<godot::ArrayMesh> mesh_;
     godot::Vector3 axis_;
     godot::Color collider_color_;
     // Defaults for when the shape token is unrecognised / no interaction type is set.

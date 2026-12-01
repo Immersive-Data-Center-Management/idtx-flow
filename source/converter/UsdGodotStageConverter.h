@@ -511,6 +511,52 @@ inline godot::Node3D* UsdStageConverter<types::TargetEngineGodot>::ConvertCollis
 }
 
 template <>
+inline godot::Node3D* UsdStageConverter<types::TargetEngineGodot>::ConvertCollisionMesh(
+    const godot::Transform3D& transform, const pxr::VtArray<pxr::TfToken> types, const pxr::GfVec3f axis,
+    const std::vector<MeshDescription<UsdMeshConverter<types::TargetEngineGodot>::MeshDataType>>& mesh_descriptions)
+{
+    godot::Ref<godot::ArrayMesh> mesh;
+    mesh.instantiate();
+
+    for (size_t MeshSection = 0; MeshSection < mesh_descriptions.size(); ++MeshSection)
+    {
+        godot::Array mesh_arrays;
+        mesh_arrays.resize(godot::Mesh::ARRAY_MAX);
+        mesh_arrays[godot::Mesh::ARRAY_VERTEX] = mesh_descriptions[MeshSection].meshData.Vertices;
+        mesh_arrays[godot::Mesh::ARRAY_INDEX] = mesh_descriptions[MeshSection].meshData.Triangles;
+        mesh_arrays[godot::Mesh::ARRAY_NORMAL] = mesh_descriptions[MeshSection].meshData.Normals;
+        if (!mesh_descriptions[MeshSection].meshData.UVs.is_empty())
+            mesh_arrays[godot::Mesh::ARRAY_TEX_UV] = mesh_descriptions[MeshSection].meshData.UVs;
+        if (!mesh_descriptions[MeshSection].meshData.VertexColors.is_empty())
+            mesh_arrays[godot::Mesh::ARRAY_COLOR] = mesh_descriptions[MeshSection].meshData.VertexColors;
+
+        mesh->add_surface_from_arrays(godot::Mesh::PRIMITIVE_TRIANGLES, mesh_arrays);
+    }
+
+    UsdStaticBodyNode3D* collisionNode = memnew(UsdStaticBodyNode3D);
+
+    collisionNode->set_transformData(transform);
+    collisionNode->set_collision_shape("Mesh"); // Set shape
+
+    // Set interaction type
+    // Convert incoming token array to Godot array
+    godot::PackedStringArray result;
+    result.resize(types.size());
+    for (int i = 0; i < types.size(); ++i)
+    {
+        result.set(i, godot::String(types[i].GetText()));
+    }
+    collisionNode->set_collision_type(result);
+
+    godot::Vector3 main_axis = TypeConverter::toVector3(axis);
+    collisionNode->set_axis(main_axis);
+
+    collisionNode->set_mesh(mesh);
+
+    return collisionNode;
+}
+
+template <>
 inline godot::Node3D* UsdStageConverter<types::TargetEngineGodot>::ConvertMesh(
     const godot::Transform3D& transform, const std::optional<AnimationDescription<types::TargetEngineGodot>>& animation,
     const std::vector<MeshDescription<UsdMeshConverter<types::TargetEngineGodot>::MeshDataType>>& mesh_descriptions,
