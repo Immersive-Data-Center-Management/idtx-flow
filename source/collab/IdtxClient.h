@@ -175,10 +175,17 @@ class IdtxClient : public godot::Node, public idtxflow::net::CollabObserver
     // `ack_received` includes that ID and its kind in the result. Submission and
     // acknowledgement do not mean that the scene has finished applying the broadcast.
 
-    /// Create a prim under `parent_path`. `spec`:
+    /// Create a prim under `parent_path`; an empty path selects the bound stage's defaultPrim.
+    /// Empty-parent requests return zero without sending if no loaded bound stage/defaultPrim
+    /// path is available. Explicit paths (including "/").
     ///   { "type": String }                            built-in (e.g. "Cube"/"Plane")
     ///   { "reference_path": String, "payload": bool }  reference/payload holder
-    ///   { "transform": Transform3D }                   optional initial placement
+    ///   { "transform": Transform3D }                   optional raw parent-local placement
+    ///   { "attributes": Array }                        optional typed initial defaults
+    /// Attribute entries contain name, scalar type_name and a value Dictionary with
+    /// explicit is_array plus doubles/ints/uints/bools/strings Arrays. uints use
+    /// decimal Strings to preserve uint64. Invalid input returns zero without sending;
+    /// core validates authorability and rejects the whole Create on invalid_attribute.
     int64_t request_create_prim(const godot::String& session_id, const godot::String& parent_path,
                                 const godot::Dictionary& spec);
     /// Soft-delete a prim (author active=false); return its submitted ID, or zero.
