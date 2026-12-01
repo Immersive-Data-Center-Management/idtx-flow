@@ -40,10 +40,10 @@ def _build_extension(env):
     print("Building Godot Extension...")
 
     # Get OpenUSD version from environment
-    openusd_version = env.get('openusd_version', '')
+    open_usd_path =  env["OPENUSD_PATH"]
     
     godot_cpp_path = "thirdparty/godot-cpp"
-    usd_root = f"thirdparty/openusd-{openusd_version}"
+    usd_root = open_usd_path
     mdl_sdk_path = "./thirdparty/mdl_sdk"
     ixws_path = "thirdparty/ixwebsocket"
     shared_include_path = "./shared/include"
@@ -58,6 +58,14 @@ def _build_extension(env):
     
     extension_env = env.Clone()
 
+    # Protobuf: runtime include dir + the generated idtxcore.* sources directory.
+    # BuildProtobuf() (scons/protobuf.py) publishes these on the env; GenerateProtoSources()
+    # writes the *.pb.{cc,h} into proto_gen_dir.
+    protobuf_include_dir = env.get("protobuf_include_dir", "")
+    protobuf_lib_dir = env.get("protobuf_lib_dir", "")
+    protobuf_lib_name = env.get("protobuf_lib_name", "")
+    proto_gen_dir = os.path.join("shared", "src", "idtxflow", "net", "proto_gen")
+
     # Include paths
     extension_env.Append(CPPPATH=[
         "source",
@@ -70,7 +78,10 @@ def _build_extension(env):
         f"{shared_include_path}",
         f"{ixws_path}",
         f"{usd_extension_path}/include",
+        proto_gen_dir,  # generated *.pb.h live alongside the *.pb.cc
     ])
+    if protobuf_include_dir:
+        extension_env.Append(CPPPATH=[protobuf_include_dir])
 
     # Library paths
     extension_env.Append(LIBPATH=[
@@ -80,6 +91,8 @@ def _build_extension(env):
         f"{ixws_build_dir}/Release" if platform_name == "windows" else f"{ixws_build_dir}",
         f"{shared_lib_path}/{platform_name}",
     ])
+    if protobuf_lib_dir:
+        extension_env.Append(LIBPATH=[protobuf_lib_dir])
 
     # OpenSSL library/include paths (platform-specific)
     # prefer system/Homebrew OpenSSL, fall back to vcpkg install
@@ -129,6 +142,10 @@ def _build_extension(env):
         "libidtx_usd",  # USD extension library
     ]
 
+    # protobuf runtime (static) for the idtxcore.* generated messages
+    if protobuf_lib_name:
+        libs.append(protobuf_lib_name)
+
     # OpenSSL static libs (all platforms)
     if platform_name == "windows":
         # vcpkg static OpenSSL lib names on Windows
@@ -164,7 +181,10 @@ def _build_extension(env):
             # DEBUG
             extension_env.Append(CCFLAGS=[
                 "/Zi",        # debug symbols
-                "/FS",                              # serialize PDB writes (parallel-safe)                
+                "/FS",                              # serialize PDB writes (parallel-safe)
+                # per-object PDB so parallel (-j) compiles never share the default
+                # vc140.pdb with godot-cpp's separate build env (avoids C1041).
+                "/Fd${TARGET}.pdb",
                 "/Od",        # no optimization
                 "/EHsc",
                 "/MT"
@@ -195,6 +215,26 @@ def _build_extension(env):
     except ValueError:
         # Handle case where paths are on different drives - just exclude by simple path check
         sources = [s for s in sources if exclude_dir not in s.get_dir().get_path()]
+
+    # Generated protobuf sources (idtxcore.* wire messages). These live under shared/
+    # (engine-agnostic contract) rather than source/, so add them explicitly — the
+    # glob above only covers source/**.
+    proto_sources = extension_env.Glob(os.path.join(proto_gen_dir, "*.pb.cc"))
+    sources += proto_sources
+
+    # Engine-agnostic collaboration sources under shared/.../net/ (net/, wire/,
+    # net/, adapters/**). SCons Glob does not recurse through '**', so use Python's
+    # recursive glob and hand the explicit files to the build. The generated
+    # *.pb.cc are added separately above (this matches only *.cpp, so proto sources
+    # are not double-added), and the set()-dedup on `sources` guards any overlap.
+    net_glob = os.path.join("shared", "src", "idtxflow", "net", "**", "*.cpp")
+    net_sources = [extension_env.File(p) for p in glob.glob(net_glob, recursive=True)]
+    sources += net_sources
+
+    # Engine-agnostic stage operations under shared/.../stage_ops/
+    stage_ops_glob = os.path.join("shared", "src", "idtxflow", "stage_ops", "**", "*.cpp")
+    stage_ops_sources = [extension_env.File(p) for p in glob.glob(stage_ops_glob, recursive=True)]
+    sources += stage_ops_sources
     
     if build_target in ["editor", "template_debug"]:
         print("Generating doc data..")
@@ -230,7 +270,7 @@ def _build_extension(env):
         install_targets.append(extension_env.File(pdb_file))
 
     install_ext = extension_env.Install(install_dir, install_targets)
-    install_libs = extension_env.Install(install_dir, _get_libs_to_install(platform_name, openusd_version))
+    install_libs = extension_env.Install(install_dir, _get_libs_to_install(platform_name, open_usd_path))
     extension_env.AddPostAction(library, _copy_usd_plugins)
     extension_env.AddPostAction(library, _copy_third_party_licenses)
 
@@ -242,9 +282,9 @@ def _build_extension(env):
     env['gdextension_library_node'] = library
 
 
-def _get_libs_to_install(platform_name, openusd_version=""):
+def _get_libs_to_install(platform_name, open_usd_path=""):
     print("Getting libs to install...")
-    usd_root = f"./thirdparty/openusd-{openusd_version}"
+    usd_root = open_usd_path
     mdl_sdk_root = "./thirdparty/mdl_sdk"
     if platform_name == "windows":
         libs_to_install = [
@@ -284,8 +324,9 @@ def _get_libs_to_install(platform_name, openusd_version=""):
 
 def _copy_usd_plugins(target, source, env):
     print("Copy USD Plugin Config..")
-    shutil.copytree(f"./thirdparty/openusd-{env.get('openusd_version', '')}/lib/usd", f"addons/IDTXFlow/bin/{env['platform_name']}/usd", dirs_exist_ok=True)
-    shutil.copytree(f"./thirdparty/openusd-{env.get('openusd_version', '')}/plugin/usd", "addons/IDTXFlow/bin/plugin/usd", dirs_exist_ok=True)
+    open_usd_path =  env["OPENUSD_PATH"]
+    shutil.copytree(f"{open_usd_path}/lib/usd", f"addons/IDTXFlow/bin/{env['platform_name']}/usd", dirs_exist_ok=True)
+    shutil.copytree(f"{open_usd_path}/plugin/usd", "addons/IDTXFlow/bin/plugin/usd", dirs_exist_ok=True)
     shutil.copytree("usd/plugin/godot", "addons/IDTXFlow/bin/plugin/usd/godot", dirs_exist_ok=True)
     shutil.copytree("usd/plugin/idtx", "addons/IDTXFlow/bin/plugin/usd/idtx", dirs_exist_ok=True)
 
@@ -293,6 +334,7 @@ def _copy_third_party_licenses(target, source, env):
     """Copy third-party LICENSE files to addon for distribution compliance."""
     print("Copying third-party LICENSE files...")
 
+    open_usd_src_path =  env["OPENUSD_SRC_PATH"]
     license_dest_dir = "addons/IDTXFlow/LICENSES-THIRD-PARTY"
     os.makedirs(license_dest_dir, exist_ok=True)
 
@@ -300,10 +342,11 @@ def _copy_third_party_licenses(target, source, env):
     license_files = [
         ("thirdparty/godot-cpp/LICENSE.md", "godot-cpp-LICENSE.md"),
         ("thirdparty/ixwebsocket/LICENSE.txt", "ixwebsocket-LICENSE.txt"),
+        ("thirdparty/protobuf/LICENSE", "protobuf-LICENSE.txt"),
         ("thirdparty/mdl_sdk/LICENSE.md", "mdl-sdk-LICENSE.md"),
         ("thirdparty/mdl_sdk/LICENSE_THIRDPARTY.md", "mdl-sdk-LICENSE_THIRDPARTY.md"),
-        (f"thirdparty/openusd-{openusd_version}-src/LICENSE.txt", "openusd-LICENSE.txt"),
-        (f"thirdparty/openusd-{openusd_version}-src/NOTICE.txt", "openusd-NOTICE.txt"),
+        (f"{open_usd_src_path}/LICENSE.txt", "openusd-LICENSE.txt"),
+        (f"{open_usd_src_path}/NOTICE.txt", "openusd-NOTICE.txt"),
     ]
 
     missing = []

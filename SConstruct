@@ -5,8 +5,22 @@ import platform
 from  SCons.Environment import Environment
 from SCons.Script import ARGUMENTS
 
-# USD Version configuration
+# USD Version and path configuration
 openusd_version = "26.05"
+shared_thirdparty_root = "./thirdparty"
+
+# allow developer to overwrite those paths
+try:
+    import custom
+except ImportError:
+    custom = None
+
+if custom:
+    openusd_version = getattr(custom, "OPENUSD_VERSION", openusd_version)
+    shared_thirdparty_root = getattr(custom, "SHARED_THIRDPARTY_ROOT", shared_thirdparty_root)
+
+usd_root = f"{shared_thirdparty_root}/openusd-{openusd_version}"
+usd_src = f"{shared_thirdparty_root}/openusd-{openusd_version}-src"
 
 # configure the main environment to use the different tools to build all we need
 env = Environment(
@@ -19,11 +33,15 @@ env = Environment(
     	"openusd",
     	"openusdextension",
     	"ixwebsocket",
+    	"protobuf",
     	"idtxflow_ext",
     	"idtxflow_sdk"
     ],
     toolpath=["scons"],
     MSVC_VERSION='14.3',
+    OPENUSD_VERSION=openusd_version,
+    OPENUSD_PATH=usd_root,
+    OPENUSD_SRC_PATH=usd_src,
     PATH=os.environ.get("PATH", "")
 )
 
@@ -49,10 +67,14 @@ else:
     # GCC/Clang: Enable C++20
     env.Append(CXXFLAGS=['-std=c++20'])
 
-env['openusd_version'] = openusd_version
-
 # download and build IXWebSocket from source as a static library
 env.BuildIXWebSocket()
+# download and build protobuf from source (static lib + protoc), then generate the
+# C++ sources for the idtxcore.* wire messages used by the collaboration client.
+# Generated sources land in shared/src/idtxflow/net/proto_gen (compiled into the
+# extension) with headers alongside them (added to the include path in gdextension.py).
+env.BuildProtobuf()
+env.GenerateProtoSources("shared/proto/idtxcore", "shared/src/idtxflow/net/proto_gen")
 # download and build openUSD from source without python support, as we don't need it and it will speed up the build process significantly
 env.BuildOpenUSD(with_python_support=False)
 env.BuildOpenUSD(with_python_support=True)  # with python support, to be able to generate the usd plugin code
