@@ -136,8 +136,9 @@ separate TRS applies scale on the rotated local axes.
 
 Built-in Cone/Cylinder/Capsule visuals have an axis adjustment that is stripped
 before authoring and reapplied for display. Plane orientation is carried by its
-mesh. Payloads similarly keep up-axis/unit presentation separate from authored
-placement and avoid applying placement twice; see
+mesh. Payloads inherit the containing stage's axis/unit conversion, without an
+additional correction from source-asset metadata. Their authored placement is
+applied once; see
 [payload placement](stage-authoring.md#payload-placement-and-its-support-boundary).
 
 ## Detailed step-by-step (annotated)

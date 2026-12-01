@@ -297,8 +297,6 @@ Client-side:
   payload importer still converts the source stage without restricting it to
   that subtree, so unselected content can appear and placement retains the
   limitations above. Payloads inside referenced assets have the same limitation.
-  Payload assets with a different up-axis can also display differently from
-  standard USD composition. Creation-spec capture does not change this behavior.
 - **Structural requests require a live session** — Create/Delete/Restore enter
   through `IdtxClient`. `local_authoring` enables transform authoring; it does not
   provide standalone structural editing.

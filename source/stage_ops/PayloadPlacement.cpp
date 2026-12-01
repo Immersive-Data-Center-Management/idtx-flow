@@ -5,7 +5,6 @@
 #include <pxr/usd/sdf/attributeSpec.h>
 #include <pxr/usd/sdf/changeBlock.h>
 #include <pxr/usd/sdf/primSpec.h>
-#include <pxr/usd/usdGeom/metrics.h>
 #include <pxr/usd/usdGeom/xform.h>
 
 #include <idtxflow_godot/nodes/UsdStageNode3D.h>
@@ -28,14 +27,6 @@ UsdStageNode3D* containing_stage(const Node* node)
     for (Node* parent = node->get_parent(); parent; parent = parent->get_parent())
         if (auto* stage = Object::cast_to<UsdStageNode3D>(parent)) return stage;
     return nullptr;
-}
-
-/// Fixed up-axis presentation is independent of a source prim's authored scale.
-Basis up_presentation(const String& axis)
-{
-    if (axis == "Z") return Basis(Vector3(1, 0, 0), Math::deg_to_rad(-90.0));
-    if (axis == "X") return Basis(Vector3(0, 0, 1), Math::deg_to_rad(90.0));
-    return {};
 }
 
 /// USD basis rows act as Godot basis columns; translation has the same three values.
@@ -295,11 +286,9 @@ void finalize_payload_placement(UsdStageNode3D& node, const std::vector<Node3D*>
             }
         }
     }
-    const String source_up(UsdGeomGetStageUpAxis(stage).GetText());
-    const String parent_up = node.get_meta("USD_PARENT_UP", "Y");
-    const Basis presentation = up_presentation(parent_up).inverse() * up_presentation(source_up);
     data["ready"] = true;
-    data["presentation"] = presentation;
+    // Payload contents inherit the containing stage's axes and units, as in USD composition.
+    data["presentation"] = Basis();
     data["root_path"] = String(default_prim.GetPath().GetText());
     data["raw"] = payload_raw_transform(matrix);
     node.set_meta(idtxflow::collab::payload::metadata_key, data);

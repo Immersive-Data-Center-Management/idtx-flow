@@ -8,7 +8,7 @@
  * separately converted asset root. Editable placement belongs to the carrier so moving the
  * asset cannot apply its source or creation transform a second time through the nested root.
  *
- * For supported roots, the nested root retains only its fixed coordinate conversion.
+ * For supported roots, the nested root is identity and inherits the containing stage's conversion.
  * Raw/display helpers keep Godot's up-axis and unit adjustments out of authored USD transforms.
  * Placement state and nested USD overrides follow local and external edits. Deferred conversion
  * completion uses the holder's current transform in its containing USD stage when available.
