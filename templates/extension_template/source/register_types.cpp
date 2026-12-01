@@ -34,8 +34,8 @@ using namespace godot;
 void initialize_my_extension_module(ModuleInitializationLevel p_level) {
     if (p_level != MODULE_INITIALIZATION_LEVEL_SCENE) return;
     // -- Version check (optional but recommended) --
-    #if IDTXFLOW_GODOT_VERSION < IDTXFLOW_GODOT_MAKE_VERSION(0, 6, 1)
-    #error "This extension requires IDTXFlow Godot API >= 0.6.1"
+    #if IDTXFLOW_GODOT_VERSION < IDTXFLOW_GODOT_MAKE_VERSION(0, 7, 0)
+    #error "This extension requires IDTXFlow Godot API >= 0.7.0"
     #endif
 
     GDREGISTER_CLASS(ExampleUsdNode3D)
