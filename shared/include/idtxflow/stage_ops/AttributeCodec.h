@@ -46,6 +46,7 @@ struct PreparedAttribute
 };
 
 /// Validate an entire batch before mutation; type_hint describes a not-yet-created built-in.
+/// Relative asset strings are raw filesystem paths anchored against the stage root layer.
 bool prepare_attributes(const pxr::UsdStageRefPtr& stage, const pxr::SdfLayerHandle& target, const pxr::SdfPath& path,
                         const std::vector<net::model::PrimAttribute>& attributes, std::vector<PreparedAttribute>& out,
                         std::string& error, const std::string& type_hint = {});

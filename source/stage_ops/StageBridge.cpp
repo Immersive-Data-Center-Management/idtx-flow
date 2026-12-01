@@ -619,8 +619,8 @@ void StageBridge::author_create(const net::model::PrimEdit& edit)
     // Reject an unusable asset anchor before a partial holder can enter composition.
     // Anonymous session layers have no asset directory; wire-relative arcs belong to the owning root.
     const std::string arc_asset =
-        edit.has_ref ? idtxflow::resolver::AnchorAssetIdentifier(asset_target.asset_identifier, stage_->GetRootLayer(),
-                                                                 stage_->GetPathResolverContext())
+        edit.has_ref ? idtxflow::resolver::AnchorAssetFilePath(asset_target.asset_identifier, stage_->GetRootLayer(),
+                                                               stage_->GetPathResolverContext())
                      : std::string();
     if (edit.has_ref && arc_asset.empty())
     {

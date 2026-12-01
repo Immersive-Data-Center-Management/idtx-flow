@@ -22,6 +22,36 @@ namespace resolver
 {
 
 /**
+ * Percent-encode a raw UTF-8 path, preserving RFC 3986 unreserved bytes and "/".
+ * Input is not decoded: a literal "%23" becomes "%2523". This accepts a path,
+ * not a complete URL; query and fragment delimiters are encoded as filename bytes.
+ */
+inline std::string EncodeUrlPath(const std::string& path)
+{
+    const auto unreserved = [](unsigned char c) {
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.' ||
+               c == '_' || c == '~';
+    };
+    static const char* hex_digits = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(path.size());
+    for (const unsigned char c: path)
+    {
+        if (unreserved(c) || c == '/')
+        {
+            out.push_back(static_cast<char>(c));
+        }
+        else
+        {
+            out.push_back('%');
+            out.push_back(hex_digits[c >> 4]);
+            out.push_back(hex_digits[c & 0xF]);
+        }
+    }
+    return out;
+}
+
+/**
  * Canonical form of an absolute URL: the path percent-decoded, its ".", ".."
  * and empty segments removed, then percent-encoded again (upper-case hex) for
  * every byte except RFC 3986 unreserved characters and "/". Scheme, authority,
@@ -104,29 +134,11 @@ inline std::string CanonicalUrl(const std::string& url)
         pos = next + 1;
     }
 
-    const auto unreserved = [](unsigned char c) {
-        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.' ||
-               c == '_' || c == '~';
-    };
-    static const char* hex_digits = "0123456789ABCDEF";
-
     std::string out = url.substr(0, path_start);
     for (const std::string& segment: segments)
     {
         out.push_back('/');
-        for (const unsigned char c: segment)
-        {
-            if (unreserved(c))
-            {
-                out.push_back(static_cast<char>(c));
-            }
-            else
-            {
-                out.push_back('%');
-                out.push_back(hex_digits[c >> 4]);
-                out.push_back(hex_digits[c & 0xF]);
-            }
-        }
+        out += EncodeUrlPath(segment);
     }
     if (segments.empty() || trailing_slash)
     {

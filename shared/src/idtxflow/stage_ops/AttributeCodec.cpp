@@ -804,7 +804,7 @@ bool prepare_attributes(const pxr::UsdStageRefPtr& stage, const pxr::SdfLayerHan
             {
                 if (identifier.empty()) continue;
                 identifier =
-                    resolver::AnchorAssetIdentifier(identifier, stage->GetRootLayer(), stage->GetPathResolverContext());
+                    resolver::AnchorAssetFilePath(identifier, stage->GetRootLayer(), stage->GetPathResolverContext());
                 if (identifier.empty())
                 {
                     error = "asset value has no owning-layer anchor";
