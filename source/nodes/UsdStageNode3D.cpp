@@ -547,8 +547,8 @@ void UsdStageNode3D::_convert_stage()
     {
         idtxflow::collab::payload::PresentationScope scope;
         // once all nodes are converted, attach them under this node: the shared
-        // helper sets each node's owner (deferred so tree insertion happens first),
-        // adds it as a child, and rebuilds the authoring bridge index.
+        // helper adds each node as a child, sets its owner, and rebuilds the
+        // authoring bridge index.
         attach_converted_subtree(conversion_result.ConvertedEntities, this);
         if (ObjectDB::get_instance(identity) != this) return;
         idtxflow::collab::payload::finalize_payload_placement(*this, conversion_result.ConvertedEntities);
@@ -601,7 +601,7 @@ void UsdStageNode3D::_load_converted_stage()
             child->set_owner(nullptr);
             if (Node3D* child3d = cast_to<Node3D>(child))
             {
-                _configure_nodes_recursive(child3d, this, true);
+                _configure_nodes_recursive(child3d, true);
                 get_activity_controller().prepare_subtree(child3d, this);
                 if (ObjectDB::get_instance(identity) != this)
                 {
@@ -609,6 +609,12 @@ void UsdStageNode3D::_load_converted_stage()
                     return;
                 }
                 add_child(child3d);
+                if (ObjectDB::get_instance(identity) != this)
+                {
+                    cached_root->queue_free();
+                    return;
+                }
+                _set_scene_owner_recursive(child3d);
                 if (ObjectDB::get_instance(identity) != this)
                 {
                     cached_root->queue_free();
@@ -648,12 +654,9 @@ void UsdStageNode3D::_load_converted_stage()
     finish_load(generation, true);
 }
 
-void UsdStageNode3D::_configure_nodes_recursive(godot::Node3D* node, godot::Node* owner, bool register_compute)
+void UsdStageNode3D::_configure_nodes_recursive(godot::Node3D* node, bool register_compute)
 {
     if (!node) return;
-
-    // store the owner
-    if (owner && node != owner) node->call_deferred("set_owner", owner);
 
     // store the owning StageNode3D
     IUsdNode3D* usd_node = IUsdNode3D::from_node(node);
@@ -715,10 +718,34 @@ void UsdStageNode3D::_configure_nodes_recursive(godot::Node3D* node, godot::Node
 
         // if the child belongs to another stage (properly happens if there are children of a UsdStageNode3D that
         // has been brought into the scene from the referenced stage at the same level as children that have been
-        // imported based on the layer referenced to by a payload), we will not configure the owner.
+        // imported based on the layer referenced to by a payload), we will not configure the node.
         std::string child_stage_path = std::string(usd_node->get_stage_path().utf8().get_data());
         if (child_stage_path == stage_path)
-            _configure_nodes_recursive(Object::cast_to<Node3D>(child), owner, register_compute);
+            _configure_nodes_recursive(Object::cast_to<Node3D>(child), register_compute);
+    }
+}
+
+void UsdStageNode3D::_set_scene_owner_recursive(godot::Node3D* node)
+{
+    if (!node) return;
+
+    // Set ownership after attachment, before the editor can inspect the subtree.
+    if (node != this) node->set_owner(this);
+
+    // A nested stage takes care of its own children.
+    if (dynamic_cast<UsdStageNode3D*>(node)) return;
+
+    const std::string& stage_path =
+        !stage_handle_->Stage() ? std::string() : stage_handle_->Source().source_root_layer->GetRealPath();
+    for (int i = 0; i < node->get_child_count(); i++)
+    {
+        Node* child = node->get_child(i);
+        IUsdNode3D* usd_node = IUsdNode3D::from_node(child);
+        if (!usd_node) continue;
+
+        // Only nodes from this stage share its scene owner.
+        const std::string child_stage_path = usd_node->get_stage_path().utf8().get_data();
+        if (child_stage_path == stage_path) _set_scene_owner_recursive(Object::cast_to<Node3D>(child));
     }
 }
 
@@ -729,12 +756,14 @@ void UsdStageNode3D::attach_converted_subtree(const std::vector<godot::Node3D*>&
 
     for (Node3D* node: roots)
     {
-        // Set the owner before the node enters the tree: add_child triggers the
+        // Configure the node before it enters the tree: add_child triggers the
         // node's _ready, which expects configuration already run.
-        _configure_nodes_recursive(node, this);
+        _configure_nodes_recursive(node);
         get_activity_controller().prepare_subtree(node, parent);
         if (ObjectDB::get_instance(identity) != this) return;
         parent->add_child(node);
+        if (ObjectDB::get_instance(identity) != this) return;
+        _set_scene_owner_recursive(node);
         if (ObjectDB::get_instance(identity) != this) return;
     }
 

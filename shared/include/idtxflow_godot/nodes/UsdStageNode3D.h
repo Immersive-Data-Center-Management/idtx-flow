@@ -294,18 +294,21 @@ class UsdStageNode3D : public godot::Node3D, public IUsdNode3D
     void finish_load(uint64_t generation, bool success);
 
     /**
-     * Finalize the conversion of the usdPrims->godotNodes while recursively setting the owner of each node
-     * as well as the reference to their outermost StageNode3D reference
+     * Finalize the conversion of the usdPrims->godotNodes while recursively setting their StageNode3D
+     * reference and transform notifications before attachment.
      * @param node Node to configure (and all the children)
-     * @param owner Owner to be set for this node
+     * @param register_compute Register compute attributes restored from a cached scene.
      */
-    void _configure_nodes_recursive(godot::Node3D* node, godot::Node* owner, bool register_compute = false);
+    void _configure_nodes_recursive(godot::Node3D* node, bool register_compute = false);
+
+    /** Assign scene ownership to attached nodes belonging to this stage, stopping at nested stages. */
+    void _set_scene_owner_recursive(godot::Node3D* node);
 
     /**
      * Attach a set of freshly converted root nodes under a parent and rebuild the
-     * authoring bridge index. Each root is owner-configured before it is parented
-     * (the owner must be set before the node enters the tree), then added as a
-     * child of @p parent. After every root is attached, the authoring bridge's
+     * authoring bridge index. Each root is configured before it is parented,
+     * then added as a child of @p parent and assigned its scene owner immediately.
+     * After every root is attached, the authoring bridge's
      * prim index is rebuilt so it tracks the new node(s).
      *
      * Shared by full-stage conversion and single-subtree conversion so both reach
