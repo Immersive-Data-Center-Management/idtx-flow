@@ -1001,6 +1001,10 @@ inline godot::Node3D* UsdStageConverter<types::TargetEngineGodot>::ConvertPrimPo
             {
                 shape = pxr::UsdGeomTokens->Plane;
             }
+            else if (usd_prim.IsA<pxr::UsdGeomMesh>())
+            {
+                shape = pxr::UsdGeomTokens->Mesh;
+            }
 
             if (shape == "NONE")
             {
@@ -1008,17 +1012,29 @@ inline godot::Node3D* UsdStageConverter<types::TargetEngineGodot>::ConvertPrimPo
             }
             else
             {
+                godot::Node3D* converted_node;
                 pxr::VtTokenArray interaction_types = pxr::VtArray{pxr::IDTXTokens->Collide};
 
-                double height;
-                double radius;
-                double size;
-                if (!usd_prim.GetAttribute(pxr::UsdGeomTokens->height).Get(&height)) height = 0.0f;
-                if (!usd_prim.GetAttribute(pxr::UsdGeomTokens->radius).Get(&radius)) radius = 0.0f;
-                if (!usd_prim.GetAttribute(pxr::UsdGeomTokens->size).Get(&size)) size = 0.0f;
-                godot::Node3D* converted_node = ConvertCollision(godot::Transform3D(), shape, interaction_types,
-                                                                 pxr::GfVec3f(0), height, radius, size);
-
+                if (shape == pxr::UsdGeomTokens->Mesh)
+                {
+                    const pxr::UsdGeomMesh usd_mesh = pxr::UsdGeomMesh(usd_prim);
+                    UsdMeshConverter<types::TargetEngineGodot> meshConverter;
+                    std::vector<MeshDescription<UsdMeshConverter<types::TargetEngineGodot>::MeshDataType>>
+                        mesh_descriptions = meshConverter.Convert(usd_mesh);
+                    converted_node = ConvertCollisionMesh(godot::Transform3D(), interaction_types, pxr::GfVec3f(0),
+                                                          mesh_descriptions);
+                }
+                else
+                {
+                    double height;
+                    double radius;
+                    double size;
+                    if (!usd_prim.GetAttribute(pxr::UsdGeomTokens->height).Get(&height)) height = 0.0f;
+                    if (!usd_prim.GetAttribute(pxr::UsdGeomTokens->radius).Get(&radius)) radius = 0.0f;
+                    if (!usd_prim.GetAttribute(pxr::UsdGeomTokens->size).Get(&size)) size = 0.0f;
+                    converted_node = ConvertCollision(godot::Transform3D(), shape, interaction_types, pxr::GfVec3f(0),
+                                                      height, radius, size);
+                }
                 // cast to custom UsdStaticBodyNode3D* required for set_stage_path() method
                 UsdStaticBodyNode3D* collision_node = static_cast<UsdStaticBodyNode3D*>(converted_node);
 
