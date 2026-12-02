@@ -654,8 +654,6 @@ class UsdStageConverter
 
         pxr::TfToken purpose;
 
-        IDTX_LOG(IDTX_INFO, "Prim Is here");
-
         // Handle colliders for prims with purpose `guide`, which are not rendered visually.
         // only UsdGeomImageable and those inheriting from it, like UsdGeomGprim, have GetPurposeAttr(),
         // so the usdGprim variable is used here
@@ -674,7 +672,6 @@ class UsdStageConverter
             double radius;
             double size;
 
-            IDTX_LOG(IDTX_INFO, "Prim has collision with guide");
             if (!axisAttribute.Get(&axis)) axis = pxr::TfToken("");
             if (!radiusAttribute.Get(&radius)) radius = 0.0;
             if (!heightAttribute.Get(&height)) height = 0.0;
@@ -718,7 +715,6 @@ class UsdStageConverter
             }
             else if (usdPrim.IsA<pxr::UsdGeomMesh>() && usdPrim.HasAPI<pxr::UsdPhysicsMeshCollisionAPI>())
             {
-                IDTX_LOG(IDTX_INFO, "Prim is UsdGeomMesh");
                 pxr::UsdGeomMesh usdMesh(usdPrim);
                 std::vector<MeshDescription<typename UsdMeshConverter<TargetEngine>::MeshDataType>> meshDescriptions =
                     meshConverter.Convert(usdMesh);
