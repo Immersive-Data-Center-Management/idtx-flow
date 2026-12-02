@@ -74,4 +74,7 @@ class UsdMeshInstanceNode3D : public godot::MeshInstance3D, public IUsdNode3D, p
     godot::Ref<godot::Animation> animation_;
     double current_anim_time_ = 0.0;
     bool loop_animation_ = true;
+
+    // The local transform at the last transform notification
+    godot::Transform3D notified_transform_;
 };
