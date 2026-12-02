@@ -22,6 +22,8 @@
 
 #include <string>
 
+#include <idtxflow/resolver/UrlCanonical.h>
+
 #include <pxr/base/tf/pathUtils.h>
 #include <pxr/usd/ar/resolverContext.h>
 #include <pxr/usd/ar/resolverContextBinder.h>
@@ -115,6 +117,32 @@ inline std::string AnchorAssetIdentifier(const std::string& asset_path, const px
     const pxr::ArResolverContextBinder context(resolver_context);
     const std::string anchored = pxr::SdfComputeAssetPathRelativeToLayer(anchor_layer, asset_path);
     return detail::IsAnchoredAssetIdentifier(anchored) ? anchored : std::string();
+}
+
+/**
+ * Anchor a raw filesystem path against the supplied layer.
+ *
+ * Relative filenames are percent-encoded before anchoring against an HTTP(S)
+ * layer, so literal "%", "#" and "?" remain part of the filename. Absolute
+ * filesystem paths and scheme:// identifiers are preserved verbatim; other
+ * layers retain AnchorAssetIdentifier's behavior. Do not use this for relative
+ * USD identifiers that are already encoded.
+ *
+ * @param asset_path Raw relative filename or already-anchored identifier.
+ * @param anchor_layer Layer whose location gives relative paths their meaning.
+ * @param resolver_context Context used for the anchoring operation.
+ * @return The anchored identifier, or empty on the same failures as AnchorAssetIdentifier.
+ */
+inline std::string AnchorAssetFilePath(const std::string& asset_path, const pxr::SdfLayerHandle& anchor_layer,
+                                       const pxr::ArResolverContext& resolver_context)
+{
+    if (!detail::IsAnchoredAssetIdentifier(asset_path) && anchor_layer)
+    {
+        const std::string& identifier = anchor_layer->GetIdentifier();
+        if (identifier.rfind("http://", 0) == 0 || identifier.rfind("https://", 0) == 0)
+            return AnchorAssetIdentifier(EncodeUrlPath(asset_path), anchor_layer, resolver_context);
+    }
+    return AnchorAssetIdentifier(asset_path, anchor_layer, resolver_context);
 }
 
 } // namespace idtxflow::resolver

@@ -19,6 +19,7 @@
  */
 
 #include <memory>
+#include <map>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -36,6 +37,7 @@
 #include <idtxflow/utils/Logger.h>
 
 #include "TransformCodec.h"
+#include "StageTransformMapping.h"
 
 class UsdStageNode3D;
 
@@ -161,6 +163,8 @@ class StageBridge : public net::ports::IStageBridge, public pxr::TfWeakBase
     void author_transform(const net::model::PrimEdit& edit, bool external);
     void author_create(const net::model::PrimEdit& edit);
     void author_set_active(const net::model::PrimEdit& edit);
+    void author_attributes(const net::model::PrimEdit& edit);
+    void refresh_attributes(const std::string& path, const std::set<std::string>& names);
 
     // Create missing Godot nodes and reconcile retained activity after the USD write.
     // External edits must also update the scene without being sent back out.
@@ -177,8 +181,12 @@ class StageBridge : public net::ports::IStageBridge, public pxr::TfWeakBase
     std::vector<ObservedEdit> finish_changes();
     void dispatch_changes(const std::vector<ObservedEdit>& edits);
 
-    bool author_to_usd(const std::string& prim_path, const godot::Transform3D& xform);
+    // Write only raw USD-local values; presentation is handled at the node boundary.
+    bool author_to_usd(const std::string& prim_path, const godot::Transform3D& raw);
     bool read_prim_transform(const std::string& prim_path, godot::Transform3D& out) const;
+    // Identity for ordinary children and nested payload content; actual converted
+    // root parentage, rather than defaultPrim identity, selects the outer map.
+    xform::StageTransformMapping root_mapping_for(const godot::Node3D* node) const;
 
     // The spine axis baked into the Godot basis at load time for this prim's
     // marked built-in Cone/Cylinder/Capsule visual, or SpineAxis::None when no
@@ -194,6 +202,8 @@ class StageBridge : public net::ports::IStageBridge, public pxr::TfWeakBase
     std::shared_ptr<DispatchState> dispatch_state_ = std::make_shared<DispatchState>();
     std::set<pxr::SdfPath> pending_resyncs_;
     std::set<std::string> pending_transforms_;
+    std::map<std::string, std::set<std::string>> pending_attributes_;
+    std::map<std::string, std::set<std::string>> inactive_attributes_;
 
     pxr::TfNotice::Key notice_key_;
     bool listening_ = false;
