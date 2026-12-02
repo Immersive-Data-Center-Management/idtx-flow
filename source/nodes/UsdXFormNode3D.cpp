@@ -6,6 +6,11 @@ void UsdXformNode3D::_notification(int p_what)
 {
     if (p_what == NOTIFICATION_TRANSFORM_CHANGED)
     {
+        // Godot also notifies when only an ancestor moved. Only the local transform
+        // is authored, so skip when it is unchanged.
+        const Transform3D local = get_transform();
+        if (local == notified_transform_) return;
+        notified_transform_ = local;
         // Route the transform edit to the owning stage, which authors it into USD
         // (and broadcasts it when a session drives the stage).
         if (UsdStageNode3D* stage = get_stage_node())
