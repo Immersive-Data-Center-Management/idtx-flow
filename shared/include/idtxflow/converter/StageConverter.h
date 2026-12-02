@@ -311,51 +311,6 @@ class UsdStageConverter
         return convertedEntities;
     }
 
-        /**
-         * Convert a single Prim from USD into the game engine corresponding entity type
-         * @param usdPrim The prim to be converted
-         * @param outPruneChildren Set this to true to skip all childrens from processing after this one
-         * @return The target engine specific entity representing this prim
-         */
-        typename Types::ConvertedEntity* ConvertPrim(const pxr::UsdPrim& usdPrim, bool& outPruneChildren)
-        {
-            outPruneChildren = false;
-            typename Types::ConvertedEntity* convertedEntity = nullptr;
-            // in case the stage has been loaded with LoadNone, the prims that refer to a payload are not fully available
-            // for conversion. Thus we branch here to handle prims with a postponed load
-            if (usdPrim.HasAuthoredPayloads() && !usdPrim.IsLoaded())
-            {
-                // Target Engines might handle the case of a postponed payload prim differently. Thus we perpare some
-                // data that might be relevant from the prim already and then let the engine spezialized functionality
-                // do the "heavy" work.
-                // However, the posponed payload handling is required to handle all it's children on its owm. Thus
-                // skipping them in the current conversion. If the current stage, referring to a payload authored
-                // childrens this is passed to the payload stage as override layer to allow the postponed conversion
-                // to add this layer on top of the stage to provide the stronger opinion as intended
-                outPruneChildren = true;
-                // we will explore the layerstack of this prim to find the strongest opinion on the payload for this
-                // prim. This gives us the origin of the payload (uri) that would be required to load to access the 
-                // contents of this prim
-                std::string payloadUri;
-                pxr::SdfPath payloadPrimPath;
-                
-                const pxr::PcpPrimIndex& primIndex = usdPrim.GetPrimIndex();
-                for (const pxr::PcpNodeRef& node: primIndex.GetNodeRange())
-                {
-                    const pxr::PcpLayerStackRefPtr& layerStack = node.GetLayerStack();
-                    for (const pxr::SdfLayerRefPtr& layer : layerStack->GetLayers())
-                    {
-                        const pxr::SdfPrimSpecHandle primSpec = layer->GetPrimAtPath(node.GetPath());
-                        if (!primSpec) continue;
-        
-                        for (const pxr::SdfPayload& payload : primSpec->GetPayloadList().GetAppliedItems()) {
-                            payloadUri = pxr::ArGetResolver().CreateIdentifier(payload.GetAssetPath(), layer->GetResolvedPath());
-                            payloadPrimPath = payload.GetPrimPath();
-                            break;
-                        }
-                        
-                        if (!payloadUri.empty()) break;
-                    }
     /**
      * Convert a single Prim from USD into the game engine corresponding entity type
      * @param usdPrim The prim to be converted
@@ -577,10 +532,16 @@ class UsdStageConverter
                 animationConverter.Convert(usdXform, StageTimecodesPerSec);
 
                 convertedEntity = ConvertXform(TypeConverter::toTransform(matrix), xFormAnimation);
-            } else if (usdPrim.IsA<pxr::UsdGeomGprim>() && !pxr::UsdSkelRoot::Find(usdPrim))
+            } else if (usdPrim.IsA<pxr::UsdGeomGprim>() &&
+                       !(pxr::UsdSkelRoot::Find(usdPrim) &&
+                         pxr::UsdSkelBindingAPI(usdPrim).GetJointWeightsPrimvar().HasValue()))
             {
                 pxr::UsdGeomGprim usdGprim(usdPrim);
-                // convert a geometric prim that is not skinning a skeleton.
+                // Convert a geometric prim that is not a skinning target. Only meshes
+                // that actually carry skinning weights are handled by the SkelRoot /
+                // skeleton path; static geometry parented under a SkelRoot (props and
+                // accessories) has no weights and must still convert as a regular mesh
+                // instead of being dropped.
                 // This one has transform and visual appearance, either as primitive or as
                 // complex mesh
                 // Gprims might be authored in a usdStage as "Pseudoinstances". Treating them as individual prims might
@@ -637,122 +598,6 @@ class UsdStageConverter
             return convertedEntity;
         }
         
-    public:
-        std::optional<typename Types::Material> ConvertMaterial(const pxr::UsdShadeMaterial& usdMaterial)
-        {
-            UsdMaterialConverter<TargetEngine> materialConverter;
-            std::optional<types::MaterialDescription<typename UsdMaterialConverter<TargetEngine>::TextureType>> materialDescription = materialConverter.Convert(usdMaterial);
-            std::optional<typename Types::Material> material = std::nullopt;
-            
-            if (materialDescription.has_value())
-            {
-                const auto& materialDesc = materialDescription.value();
-                // check if we have a cache and if so, if we have cached the material already.
-                if (ResourceCache && ResourceCache->HasCachedMaterial(materialDesc.id))
-                {
-                    material = ResourceCache->GetCachedMaterial(materialDesc.id);
-                } else
-                {
-                    material = TypeConverter::toMaterial(materialDesc, Stage);
-                    if (ResourceCache && material.has_value())
-                    {
-                        ResourceCache->CacheMaterial(materialDesc.id, material.value());
-                    }
-                }
-            }
-            
-            return material;
-        }
-    protected:
-        /**
-         * Convert a Prim that has an authored payload and is not yet been loaded by the openUSD library and this not
-         * composed into the stage.
-         * @param usdPrim The Prim to be converted
-         * @param payloadUri The extracted payload source URI/path the prim could be loaded from.
-         * @param transform The transform of the prim if it is a xformable or the identity transform
-         * @return 
-         */
-        typename Types::ConvertedEntity* ConvertPrimWithPayload(
-            const pxr::UsdPrim& usdPrim,
-            const std::string& payloadUri,
-            const typename Types::Transform& transform,
-            const pxr::SdfLayerRefPtr& overrideLayer);
-            convertedEntity = ConvertXform(TypeConverter::toTransform(matrix), xFormAnimation);
-        }
-        else if (usdPrim.IsA<pxr::UsdGeomGprim>() &&
-                 !(pxr::UsdSkelRoot::Find(usdPrim) &&
-                   pxr::UsdSkelBindingAPI(usdPrim).GetJointWeightsPrimvar().HasValue()))
-        {
-            // Convert a geometric prim that is not a skinning target. Only meshes
-            // that actually carry skinning weights are handled by the SkelRoot /
-            // skeleton path; static geometry parented under a SkelRoot (props and
-            // accessories) has no weights and must still convert as a regular mesh
-            // instead of being dropped.
-            pxr::UsdGeomGprim usdGprim(usdPrim);
-            // convert a geometric prim that is not skinning a skeleton.
-            // This one has transform and visual appearance, either as primitive or as
-            // complex mesh
-            // Gprims might be authored in a usdStage as "Pseudoinstances". Treating them as individual prims might
-            // increase memory consumption and reduce performance dramatically. Thus we will convert those into
-            // actual MeshInstances
-            pxr::SdfPath usdPseudioInstancePrototypePath;
-            if (IsPseudoinstance(usdPrim, &usdPseudioInstancePrototypePath))
-            {
-                class pxr::GfMatrix4d matrix;
-                bool resets;
-                if (!usdGprim.GetLocalTransformation(&matrix, &resets)) matrix.SetIdentity();
-
-                convertedEntity = ConvertGprimPseudoInstance(TypeConverter::toTransform(matrix), usdGprim,
-                                                             usdPseudioInstancePrototypePath);
-            }
-            else
-            {
-                convertedEntity = ConvertGprim(usdGprim);
-            }
-        }
-        else if (usdPrim.IsA<pxr::UsdSkelRoot>())
-        {
-            // the SkelRoot prim is the root prim for all skeletons. Thus any skeleton prim has to be converted as
-            // a child of the SkelRoot. An USD with a skeleton without a SkelRoot as parent is malformed.
-            // Let's convert all skeletons below this SkelRoot. The general and most likely scenario is, that there
-            // will be only one Skeleton below the SkelRoot. Exeptions might be crowds and the like, where multiple
-            // skeletons will be placed below one SkelRoot.
-            pxr::UsdSkelRoot usdSkelRoot(usdPrim);
-            for (pxr::UsdPrim child: pxr::UsdPrimRange(usdPrim))
-            {
-                if (child.IsA<pxr::UsdSkelSkeleton>())
-                {
-                    pxr::UsdSkelSkeleton usdSkelSkeleton(child);
-
-                    class pxr::GfMatrix4d matrix;
-                    bool resets;
-                    if (!usdSkelSkeleton.GetLocalTransformation(&matrix, &resets)) matrix.SetIdentity();
-
-                    UsdSkeletonConverter<TargetEngine> skeletonConverter;
-                    SkeletonDescription<TargetEngine> skeletonDescription =
-                        skeletonConverter.Convert(usdSkelRoot, usdSkelSkeleton);
-
-                    UsdAnimationConverter<TargetEngine> animationConverter;
-                    std::optional<AnimationDescription<TargetEngine>> skeletonAnimation =
-                        animationConverter.Convert(usdSkelRoot, usdSkelSkeleton, StageTimecodesPerSec);
-
-                    convertedEntity =
-                        ConvertSkeleton(TypeConverter::toTransform(matrix), skeletonAnimation, skeletonDescription);
-
-                    // as mentioned, we will only convert one skeleton of the UsdSkelRoot for the time being
-                    break;
-                }
-            }
-        }
-        else if (usdPrim.IsA<pxr::IDTXDatasource>())
-        {
-            pxr::IDTXDatasource usdDatasource(usdPrim);
-            convertedEntity = ConvertDatasource(usdDatasource);
-        }
-
-        return convertedEntity;
-    }
-
   public:
     std::optional<typename Types::Material> ConvertMaterial(const pxr::UsdShadeMaterial& usdMaterial)
     {
@@ -1191,6 +1036,20 @@ class UsdStageConverter
         const typename Types::Transform& transform, const std::optional<AnimationDescription<TargetEngine>>& animation,
         const std::vector<MeshDescription<typename UsdMeshConverter<TargetEngine>::MeshDataType>>& meshDescriptions,
         const pxr::VtArray<class pxr::GfVec4f>& displayColors, const class pxr::TfToken& colorInterpolation);
+
+    /**
+     * Convert a BasisCurves prim
+     * @param transform The transform of the curve
+     * @param vertexCounts The number of vertices per curve
+     * @param points The curve point positions
+     * @param wrap Whether the curve is periodic or non-periodic
+     * @param basis The basis used to interpolate the curve's points
+     * @return
+     */
+    typename Types::ConvertedEntity* ConvertBasisCurve(const typename Types::Transform& transform,
+                                                        const pxr::VtArray<int>& vertexCounts,
+                                                        const pxr::VtArray<pxr::GfVec3f>& points,
+                                                        const pxr::TfToken wrap, const pxr::TfToken basis);
 
     /**
      * Convert a Skeleton with it's skinning Mesh

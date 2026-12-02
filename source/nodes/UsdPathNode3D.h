@@ -7,7 +7,7 @@
 class UsdPathNode3D: public godot::Path3D, public IUsdNode3D
 {
         GDCLASS(UsdPathNode3D, godot::Path3D)
-        IUSDNODE(UsdPathNode3D)
+        IUSDNODE(UsdPathNode3D, false)
         
 public:
         void _enter_tree() override;
