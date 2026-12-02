@@ -99,7 +99,9 @@ Dictionary UsdStageNode3D::get_prim_create_spec(const String& prim_path) const
         captured.message = "The source must be an absolute USD prim path.";
     }
     else
-        captured = idtxflow::stage_ops::PrimCreateSpecBuilder::Build(stage, stage ? SdfPath(path) : SdfPath());
+        captured = idtxflow::stage_ops::PrimCreateSpecBuilder::Build(
+            stage, stage ? SdfPath(path) : SdfPath(),
+            stage_handle_ ? stage_handle_->Source() : idtxflow::converter::StageSourceContext{});
 
     Dictionary result, spec;
     Array warnings;
@@ -109,7 +111,7 @@ Dictionary UsdStageNode3D::get_prim_create_spec(const String& prim_path) const
     {
         // The shared reader retains URI escaping. Create's file identifiers are
         // unescaped paths; convert once at this binding, never in USD inspection.
-        const auto root_identifier = stage->GetRootLayer()->GetIdentifier();
+        const auto root_identifier = get_source_layer()->GetIdentifier();
         const bool http = root_identifier.rfind("http://", 0) == 0 || root_identifier.rfind("https://", 0) == 0;
         const auto asset = [http](const std::string& value) {
             const auto text = String::utf8(value.data(), value.size());
@@ -188,7 +190,17 @@ void UsdStageNode3D::convert_prim_subtree(const String& prim_path)
     pxr::UsdStageRefPtr stage = get_stage();
     if (!stage) return;
 
-    pxr::UsdPrim prim = stage->GetPrimAtPath(pxr::SdfPath(prim_path.utf8().get_data()));
+    pxr::SdfPath requested(prim_path.utf8().get_data());
+    const auto selected_root = get_conversion_root();
+    if (!selected_root.IsEmpty())
+    {
+        if (selected_root.HasPrefix(requested))
+            requested = selected_root;
+        else if (!requested.HasPrefix(selected_root))
+            return;
+        if (find_prim_node(String(requested.GetText()))) return;
+    }
+    pxr::UsdPrim prim = stage->GetPrimAtPath(requested);
     if (!prim || !prim.IsActive()) return;
 
     // Resolve the existing converted parent by walking up the USD parent chain
@@ -204,14 +216,19 @@ void UsdStageNode3D::convert_prim_subtree(const String& prim_path)
     }
     const bool is_stage_root_level = (parent_node == nullptr);
 
-    auto converter =
-        std::make_unique<idtxflow::converter::UsdStageConverter<idtxflow::types::TargetEngineGodot>>(this, nullptr);
+    auto converter = std::make_unique<idtxflow::converter::UsdStageConverter<idtxflow::types::TargetEngineGodot>>(
+        this, nullptr, stage_handle_->Source());
     std::vector<Node3D*> roots = converter->ConvertSubtree(stage, prim, is_stage_root_level);
     if (roots.empty()) return;
 
     // Attach under the resolved converted parent, or under this node when the
     // prim is a stage-level root (its USD parent chain reached the pseudo-root).
+    const uint64_t identity = get_instance_id();
+    idtxflow::collab::payload::PresentationScope scope;
     attach_converted_subtree(roots, parent_node ? static_cast<Node*>(parent_node) : static_cast<Node*>(this));
+    if (ObjectDB::get_instance(identity) != this) return;
+    if (!selected_root.IsEmpty() && requested == selected_root)
+        idtxflow::collab::payload::finalize_payload_placement(*this, roots);
 }
 
 void UsdStageNode3D::_enter_tree()
@@ -418,6 +435,18 @@ void UsdStageNode3D::open_stage_and_then(const godot::StringName& next_method_na
         request.override_layer_id = get_meta("USD_OVERRIDE_LAYERID", "").stringify().utf8().get_data();
     }
 
+    if (has_meta("USD_PAYLOAD_SELECTION"))
+    {
+        const Dictionary selection = get_meta("USD_PAYLOAD_SELECTION");
+        const String target = selection.get("target", "");
+        const String override_target = selection.get("override_target", "");
+        const String error = selection.get("error", "");
+        request.payload_selection = idtxflow::converter::PayloadSelection{
+            target.is_empty() ? pxr::SdfPath() : pxr::SdfPath(target.utf8().get_data()),
+            override_target.is_empty() ? pxr::SdfPath() : pxr::SdfPath(override_target.utf8().get_data()),
+            error.utf8().get_data()};
+    }
+
     // Create a new task for this load operation
     pending_load_task_ = std::make_unique<idtxflow::async::StageLoadTask>();
 
@@ -499,8 +528,8 @@ void UsdStageNode3D::_convert_stage()
     idtxflow::collab::payload::prepare_attributes(*this, result.stage);
 
     // instantiate the stage converter and convert the contents of the stage into Godot Node3D entities
-    auto stage_converter =
-        std::make_unique<idtxflow::converter::UsdStageConverter<idtxflow::types::TargetEngineGodot>>(this, nullptr);
+    auto stage_converter = std::make_unique<idtxflow::converter::UsdStageConverter<idtxflow::types::TargetEngineGodot>>(
+        this, nullptr, result.source_context);
     idtxflow::converter::StageConversionResult<idtxflow::types::TargetEngineGodot> conversion_result =
         stage_converter->Convert(result.stage);
     // A stage with no active representations still needs its USD handle to accept restoration.
@@ -530,7 +559,7 @@ void UsdStageNode3D::_convert_stage()
     if (ObjectDB::get_instance(identity) != this) return;
 
     // name our-self after the root layer of the stage we opened
-    set_name(stage_handle_->Stage()->GetRootLayer()->GetDisplayName().c_str());
+    set_name(stage_handle_->Source().source_root_layer->GetDisplayName().c_str());
 
     // generate and store a unique cached scene name for this converted stage
     cached_scene_name_ = _generate_cached_scene_name(stage_uri_);
@@ -553,7 +582,8 @@ void UsdStageNode3D::_load_converted_stage()
     idtxflow::collab::payload::prepare_attributes(*this, result.stage);
 
     // store the stage handle
-    stage_handle_ = std::make_unique<idtxflow::converter::StageHandle>(std::move(result.stage));
+    stage_handle_ =
+        std::make_unique<idtxflow::converter::StageHandle>(std::move(result.stage), std::move(result.source_context));
 
     Ref<PackedScene> packed_scene = ResourceLoader::get_singleton()->load(cached_scene_name_);
     Node3D* cached_root = cast_to<Node3D>(packed_scene->instantiate());
@@ -675,7 +705,7 @@ void UsdStageNode3D::_configure_nodes_recursive(godot::Node3D* node, godot::Node
 
     // do this for all th children
     const std::string& stage_path =
-        !stage_handle_->Stage() ? std::string() : stage_handle_->Stage()->GetRootLayer()->GetRealPath();
+        !stage_handle_->Stage() ? std::string() : stage_handle_->Source().source_root_layer->GetRealPath();
     for (int i = 0; i < node->get_child_count(); i++)
     {
         Node* child = node->get_child(i);
@@ -754,6 +784,8 @@ godot::String UsdStageNode3D::_generate_cached_scene_name(const godot::String& s
     {
         suffix = String();
     }
+    if (has_meta("USD_PAYLOAD_SELECTION"))
+        suffix += "_" + String::num_uint64(get_meta("USD_PAYLOAD_SELECTION").stringify().hash());
     const String extension = binary ? ".scn" : ".tscn";
 
     return cache_dir + filename + "_" + file_hash + "_" + suffix + extension;

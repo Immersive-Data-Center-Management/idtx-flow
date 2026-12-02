@@ -194,7 +194,8 @@ stage's root layer; see
 The examples use each asset's defaultPrim. A caller can supply a source prim with
 core's explicit-target spelling, such as `/kit/asset.usda</Kit/Chair>`. The client
 separates the asset identifier and source target when authoring a reference or
-payload arc.
+payload arc. Payload conversion includes only that subtree; without an explicit
+target it uses the asset's defaultPrim.
 
 For payload-conversion, placement and nested-edit limitations, see
 [Behavior, limitations & gaps](usage.md#behavior-limitations--gaps).

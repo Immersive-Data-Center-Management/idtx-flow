@@ -203,9 +203,11 @@ class UsdMdlMaterialConverter
      * of the calling implementation to prevent repetitive conversion of the same material to save performance
      * and resources during the conversion process.
      * @param material
+     * @param source_anchor Original asset layer for relative MDL and texture paths in an anonymous conversion view.
      */
     std::optional<types::MaterialDescription<TextureType>> Convert(const pxr::UsdShadeMaterial& usdMaterial,
-                                                                   const pxr::UsdShadeOutput& shadeOutput)
+                                                                   const pxr::UsdShadeOutput& shadeOutput,
+                                                                   const pxr::SdfLayerHandle& source_anchor = {})
     {
         // the MDL based materials will reference a mdl shader prim that stores the path to the shader file
         pxr::UsdShadeOutput::SourceInfoVector sourceInfos = shadeOutput.GetConnectedSources();
@@ -226,7 +228,7 @@ class UsdMdlMaterialConverter
 
         // with the asset path known we can load the mdl module the asset path is pointing to
         mi::base::Handle<const mi::neuraylib::IFunction_definition> materialDefinition =
-            getMaterialDefinitionFromMdlModule(sourceAsset, usdMaterial.GetPrim().GetStage());
+            getMaterialDefinitionFromMdlModule(sourceAsset, usdMaterial.GetPrim().GetStage(), source_anchor);
         if (!materialDefinition) return {};
 
         // To create the MaterialDescription based on the MDL material we will combine the default shader attribute
@@ -249,21 +251,24 @@ class UsdMdlMaterialConverter
             if (parameterName == "diffuse_texture")
             {
                 std::string textureFilePath = GetTextureFilePath(parameterName, shader, mdlDefaults);
-                SetMaterialChannelTexture(material, types::MaterialChannel::Diffuse, textureFilePath, usdMaterial);
+                SetMaterialChannelTexture(material, types::MaterialChannel::Diffuse, textureFilePath, usdMaterial,
+                                          source_anchor);
                 continue;
             }
 
             if (parameterName == "normal_texture" || parameterName == "normalmap_texture")
             {
                 std::string textureFilePath = GetTextureFilePath(parameterName, shader, mdlDefaults);
-                SetMaterialChannelTexture(material, types::MaterialChannel::Normal, textureFilePath, usdMaterial);
+                SetMaterialChannelTexture(material, types::MaterialChannel::Normal, textureFilePath, usdMaterial,
+                                          source_anchor);
                 continue;
             }
 
             if (parameterName == "ORM_texture")
             {
                 std::string textureFilePath = GetTextureFilePath(parameterName, shader, mdlDefaults);
-                SetMaterialChannelTexture(material, types::MaterialChannel::ORM, textureFilePath, usdMaterial);
+                SetMaterialChannelTexture(material, types::MaterialChannel::ORM, textureFilePath, usdMaterial,
+                                          source_anchor);
                 continue;
             }
         }
@@ -273,7 +278,8 @@ class UsdMdlMaterialConverter
 
   protected:
     mi::base::Handle<const mi::neuraylib::IFunction_definition> getMaterialDefinitionFromMdlModule(
-        const pxr::SdfAssetPath& mdlPath, const pxr::UsdStageWeakPtr& stage)
+        const pxr::SdfAssetPath& mdlPath, const pxr::UsdStageWeakPtr& stage,
+        const pxr::SdfLayerHandle& source_anchor = {})
     {
         std::string mdlPackageName;
 
@@ -292,7 +298,8 @@ class UsdMdlMaterialConverter
             std::string checkedRelativePath = mdlPath.GetAuthoredPath();
             // resolving the asset path with the current stage as "ancor" will do an existence check for the file
             // and does not return a valid resolved path if the file does not exist
-            pxr::ArResolvedPath resolvedMdlPath = UsdAssetConverter<TargetEngine>::ResolvePath(mdlPath, stage);
+            pxr::ArResolvedPath resolvedMdlPath =
+                UsdAssetConverter<TargetEngine>::ResolvePath(mdlPath, stage, source_anchor);
             if (resolvedMdlPath.IsEmpty() && !mdlPath.GetAuthoredPath().starts_with("./"))
             {
                 // resolving the relative path as is (assuming "../" means parent folder) was not successfull
@@ -300,7 +307,8 @@ class UsdMdlMaterialConverter
                 // hierarchy point of view
                 // the simplest way is to just remove the first "../" and check again
                 std::string checkPath(mdlPath.GetAuthoredPath().substr(3));
-                resolvedMdlPath = UsdAssetConverter<TargetEngine>::ResolvePath(pxr::SdfAssetPath(checkPath), stage);
+                resolvedMdlPath =
+                    UsdAssetConverter<TargetEngine>::ResolvePath(pxr::SdfAssetPath(checkPath), stage, source_anchor);
                 // if we were still unable to resolve this to an existing file, we just cant't find the module where
                 // it is expected to be
                 if (resolvedMdlPath.IsEmpty()) return mi::base::Handle<const mi::neuraylib::IFunction_definition>();
@@ -325,9 +333,10 @@ class UsdMdlMaterialConverter
             }
             else
             {
-                std::string absolutePath = stage->GetRootLayer()->ComputeAbsolutePath(checkedRelativePath);
-                std::filesystem::path realPath =
-                    std::filesystem::path(stage->GetRootLayer()->GetRealPath().c_str()).remove_filename();
+                const pxr::SdfLayerHandle anchor =
+                    source_anchor ? source_anchor : pxr::SdfLayerHandle(stage->GetRootLayer());
+                std::string absolutePath = anchor->ComputeAbsolutePath(checkedRelativePath);
+                std::filesystem::path realPath = std::filesystem::path(anchor->GetRealPath().c_str()).remove_filename();
                 realAbsolutePath =
                     std::filesystem::absolute(realPath.string() + "/" + checkedRelativePath).lexically_normal();
             }
@@ -404,7 +413,8 @@ class UsdMdlMaterialConverter
     }
 
     void SetMaterialChannelTexture(types::MaterialDescription<TextureType> material, types::MaterialChannel channel,
-                                   const std::string& textureFilePath, const pxr::UsdShadeMaterial& usdMaterial)
+                                   const std::string& textureFilePath, const pxr::UsdShadeMaterial& usdMaterial,
+                                   const pxr::SdfLayerHandle& source_anchor = {})
     {
         if (textureFilePath.empty()) return;
         // if the texture asset path contains the UDIM placeholder, it indicates, that it uses texture
@@ -414,7 +424,7 @@ class UsdMdlMaterialConverter
         if (textureFilePath.find("<UDIM>") != std::string::npos)
         {
             material.withTiles = true;
-            material.channels.emplace(channel, GetTextureTiles(textureFilePath, usdMaterial));
+            material.channels.emplace(channel, GetTextureTiles(textureFilePath, usdMaterial, source_anchor));
         }
         else
         {
@@ -553,7 +563,8 @@ class UsdMdlMaterialConverter
     }
 
     std::vector<types::TextureDescription<TextureType>> GetTextureTiles(const std::string& textureFilePath,
-                                                                        const pxr::UsdShadeMaterial& usdMaterial)
+                                                                        const pxr::UsdShadeMaterial& usdMaterial,
+                                                                        const pxr::SdfLayerHandle& source_anchor = {})
     {
         std::vector<types::TextureDescription<TextureType>> textureTiles;
 
@@ -563,7 +574,7 @@ class UsdMdlMaterialConverter
         // smallest tile ID that should always exist as a starting point
         std::string checkFileName = std::regex_replace(textureFilePath, std::regex(R"(<UDIM>)"), "1001");
         pxr::ArResolvedPath resolvedPath = UsdAssetConverter<TargetEngine>::ResolvePath(
-            pxr::SdfAssetPath(checkFileName), usdMaterial.GetPrim().GetStage());
+            pxr::SdfAssetPath(checkFileName), usdMaterial.GetPrim().GetStage(), source_anchor);
         std::filesystem::path checkTexturePathFile = std::filesystem::path(resolvedPath.GetPathString());
         std::filesystem::path texturePath = checkTexturePathFile.parent_path();
         if (!std::filesystem::exists(texturePath) || !std::filesystem::is_directory(texturePath))

@@ -135,6 +135,18 @@ class UsdStageNode3D : public godot::Node3D, public IUsdNode3D
         return stage_handle_ ? stage_handle_->Stage() : pxr::UsdStageRefPtr();
     }
 
+    /// Selected payload conversion root, or an empty path for a whole-stage import.
+    pxr::SdfPath get_conversion_root() const
+    {
+        return stage_handle_ ? stage_handle_->Source().selected_root : pxr::SdfPath();
+    }
+
+    /// Original source layer, including when the stage uses an anonymous payload view.
+    pxr::SdfLayerRefPtr get_source_layer() const
+    {
+        return stage_handle_ ? stage_handle_->Source().source_root_layer : pxr::SdfLayerRefPtr();
+    }
+
     /**
      * Check if a started load has not ended yet. Main thread only. Every load
      * that starts (stage_loading_started) ends with exactly one of

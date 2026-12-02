@@ -46,10 +46,11 @@ struct PreparedAttribute
 };
 
 /// Validate an entire batch before mutation; type_hint describes a not-yet-created built-in.
-/// Relative asset strings are raw filesystem paths anchored against the stage root layer.
+/// Relative asset strings are raw filesystem paths anchored against source_anchor, or the stage root layer.
 bool prepare_attributes(const pxr::UsdStageRefPtr& stage, const pxr::SdfLayerHandle& target, const pxr::SdfPath& path,
                         const std::vector<net::model::PrimAttribute>& attributes, std::vector<PreparedAttribute>& out,
-                        std::string& error, const std::string& type_hint = {});
+                        std::string& error, const std::string& type_hint = {},
+                        const pxr::SdfLayerHandle& source_anchor = {});
 /// Write validated defaults, reusing compatible specs. Caller owns the Sdf change block.
 bool author_attributes(const pxr::SdfLayerHandle& layer, const pxr::SdfPath& path,
                        const std::vector<PreparedAttribute>& attributes);

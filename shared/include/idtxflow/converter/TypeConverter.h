@@ -105,9 +105,10 @@ class UsdTypeConverter
                                                                    const std::string& lower_extension,
                                                                    const TexturePurpose purpose);
 
+    /// Convert a material, retaining the original asset layer for unresolved texture paths in conversion views.
     inline static std::optional<typename Types::Material> toMaterial(
         const types::MaterialDescription<typename Types::Texture>& materialDescription,
-        const pxr::UsdStageRefPtr& stage);
+        const pxr::UsdStageRefPtr& stage, const pxr::SdfLayerHandle& source_anchor = {});
 };
 
 template <typename TargetEngine>

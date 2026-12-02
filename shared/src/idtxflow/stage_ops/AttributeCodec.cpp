@@ -715,7 +715,7 @@ bool AttributeCodec::EncodeValue(const pxr::SdfValueTypeName& effective_type, co
 
 bool prepare_attributes(const pxr::UsdStageRefPtr& stage, const pxr::SdfLayerHandle& target, const pxr::SdfPath& path,
                         const std::vector<net::model::PrimAttribute>& attributes, std::vector<PreparedAttribute>& out,
-                        std::string& error, const std::string& type_hint)
+                        std::string& error, const std::string& type_hint, const pxr::SdfLayerHandle& source_anchor)
 {
     out.clear();
     error.clear();
@@ -803,8 +803,8 @@ bool prepare_attributes(const pxr::UsdStageRefPtr& stage, const pxr::SdfLayerHan
             for (auto& identifier: anchored.strings)
             {
                 if (identifier.empty()) continue;
-                identifier =
-                    resolver::AnchorAssetFilePath(identifier, stage->GetRootLayer(), stage->GetPathResolverContext());
+                identifier = resolver::AnchorAssetFilePath(
+                    identifier, source_anchor ? source_anchor : stage->GetRootLayer(), stage->GetPathResolverContext());
                 if (identifier.empty())
                 {
                     error = "asset value has no owning-layer anchor";

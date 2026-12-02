@@ -39,6 +39,9 @@
 #include <atomic>
 #include <functional>
 #include <mutex>
+#include <optional>
+
+#include <idtxflow/converter/UsdPayloadView.h>
 #include <string>
 #include <thread>
 
@@ -70,6 +73,9 @@ struct StageLoadRequest
     /// asset path anchoring within the composed stage.
     std::string override_layer_id;
 
+    /// Absent for ordinary imports; payloads retain authored and prepared-overlay targets.
+    std::optional<converter::PayloadSelection> payload_selection;
+
     /// How much of the stage to load initially. Defaults to LoadNone
     /// (deferred payload loading).
     pxr::UsdStage::InitialLoadSet load_set = pxr::UsdStage::LoadNone;
@@ -86,6 +92,9 @@ struct StageLoadResult
 {
     /// The opened stage, or nullptr on failure.
     pxr::UsdStageRefPtr stage;
+
+    /// Source identity and conversion boundary, retained even when the stage root is a generated view.
+    converter::StageSourceContext source_context;
 
     /// Human-readable error message on failure; empty on success.
     std::string error_message;
@@ -219,24 +228,31 @@ class StageLoadTask
                 return result;
             }
 
+            pxr::SdfLayerRefPtr override_layer;
             if (!request.override_layer_content.empty())
             {
                 // Create an override/session layer from the provided content string.
                 // This is used for payload prims that need a stronger opinion layer.
-                pxr::SdfLayerRefPtr override_layer = pxr::SdfLayer::CreateAnonymous("override_layer");
-                override_layer->ImportFromString(request.override_layer_content);
-
-                if (!request.override_layer_id.empty())
+                override_layer = pxr::SdfLayer::CreateAnonymous("override_layer");
+                if (!override_layer->ImportFromString(request.override_layer_content))
                 {
-                    override_layer->SetIdentifier(request.override_layer_id);
+                    result.error_message = "Cannot read payload holder override layer";
+                    return result;
                 }
-
-                result.stage = pxr::UsdStage::Open(root_layer, override_layer, request.load_set);
+                if (!request.override_layer_id.empty()) override_layer->SetIdentifier(request.override_layer_id);
             }
-            else
+            if (request.payload_selection)
             {
-                result.stage = pxr::UsdStage::Open(root_layer, request.load_set);
+                auto view = converter::OpenPayloadView(root_layer, *request.payload_selection, override_layer,
+                                                       request.load_set);
+                result.stage = std::move(view.stage);
+                result.source_context = std::move(view.source_context);
+                result.error_message = std::move(view.error);
+                return result;
             }
+            result.stage = override_layer ? pxr::UsdStage::Open(root_layer, override_layer, request.load_set)
+                                          : pxr::UsdStage::Open(root_layer, request.load_set);
+            result.source_context.source_root_layer = root_layer;
 
             if (!result.stage)
             {

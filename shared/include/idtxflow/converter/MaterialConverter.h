@@ -39,9 +39,11 @@ class UsdMaterialConverter
      * of the calling implementation to prevent repetitive conversion of the same material to save performance
      * and resources during the conversion process.
      * @param material
+     * @param source_anchor Original asset layer for paths generated during MDL conversion; defaults to the stage root.
      * @return
      */
-    std::optional<types::MaterialDescription<TextureType>> Convert(const pxr::UsdShadeMaterial& usdMaterial)
+    std::optional<types::MaterialDescription<TextureType>> Convert(const pxr::UsdShadeMaterial& usdMaterial,
+                                                                   const pxr::SdfLayerHandle& source_anchor = {})
     {
         if (!usdMaterial) return {};
 
@@ -51,7 +53,7 @@ class UsdMaterialConverter
         {
             if (shadeOutput.GetBaseName() == pxr::TfToken("mdl:surface"))
             {
-                return UsdMdlMaterialConverter<TargetEngine>().Convert(usdMaterial, shadeOutput);
+                return UsdMdlMaterialConverter<TargetEngine>().Convert(usdMaterial, shadeOutput, source_anchor);
             }
         }
 #endif

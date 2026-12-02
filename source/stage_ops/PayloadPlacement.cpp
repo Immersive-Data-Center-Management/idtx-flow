@@ -252,7 +252,9 @@ void finalize_payload_placement(UsdStageNode3D& node, const std::vector<Node3D*>
         node.remove_meta(idtxflow::collab::payload::metadata_key);
         return;
     }
-    const UsdPrim default_prim = stage->GetDefaultPrim();
+    const SdfPath selected_path = node.get_conversion_root();
+    const UsdPrim default_prim =
+        selected_path.IsEmpty() ? stage->GetDefaultPrim() : stage->GetPrimAtPath(selected_path);
     if (!default_prim || !default_prim.IsA<UsdGeomXform>())
     {
         node.remove_meta(idtxflow::collab::payload::metadata_key);

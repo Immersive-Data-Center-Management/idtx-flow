@@ -287,16 +287,9 @@ Client-side:
   compose into the outer stage namespace; unloaded payloads use separate nested
   stage nodes. Moving a supported payload holder can sync its placement, but
   editing a nested payload child does not automatically reach the outer session.
-- **Payload placement correction requires one nonanimated built-in `Xform` default
-  root** — any number of descendants is supported. Direct geometry roots, animated
-  roots and multiple converted roots keep their existing conversion behavior;
-  correct subsequent placement editing is not guaranteed for them.
-- **Explicit targets are preserved in USD arcs** — core's
-  `./asset.usda</Asset/Part>` spelling supplies separate asset and source-prim
-  fields to USD. Ordinary references compose the selected subtree. The nested
-  payload importer still converts the source stage without restricting it to
-  that subtree, so unselected content can appear and placement retains the
-  limitations above. Payloads inside referenced assets have the same limitation.
+- **Payload placement editing requires a nonanimated built-in `Xform` selected
+  root** — any number of descendants is supported. Correct placement editing is
+  not guaranteed for direct geometry or animated roots.
 - **Structural requests require a live session** — Create/Delete/Restore enter
   through `IdtxClient`. `local_authoring` enables transform authoring; it does not
   provide standalone structural editing.

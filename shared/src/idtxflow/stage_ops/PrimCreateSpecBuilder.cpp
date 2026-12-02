@@ -49,7 +49,8 @@ bool identifier_path(const std::string& identifier, std::string& origin, std::fi
     return scheme != std::string::npos ? path.has_root_directory() : path.is_absolute();
 }
 
-bool rebase_asset(const std::string& value, SdfLayerHandle layer, const UsdStageRefPtr& stage, std::string& out)
+bool rebase_asset(const std::string& value, SdfLayerHandle layer, const UsdStageRefPtr& stage,
+                  const SdfLayerHandle& root, std::string& out)
 try
 {
     if (value.empty())
@@ -57,7 +58,6 @@ try
         out.clear(); // Empty asset-valued defaults are legitimate.
         return true;
     }
-    const auto root = stage->GetRootLayer();
     if (layer == stage->GetSessionLayer()) layer = root;
     if (!layer || !root || root->IsAnonymous()) return false;
     const std::string anchored = resolver::AnchorAssetIdentifier(value, layer, stage->GetPathResolverContext());
@@ -132,7 +132,8 @@ bool dimension(const std::string& type, const std::string& name)
 }
 } // namespace
 
-PrimCreateSpecResult PrimCreateSpecBuilder::Build(const pxr::UsdStageRefPtr& stage, const pxr::SdfPath& path)
+PrimCreateSpecResult PrimCreateSpecBuilder::Build(const pxr::UsdStageRefPtr& stage, const pxr::SdfPath& path,
+                                                  const converter::StageSourceContext& source)
 {
     if (!stage) return failure("stage_unavailable", "Load the stage before capturing a prim.");
     if (!path.IsAbsolutePath() || !path.IsPrimPath())
@@ -143,7 +144,10 @@ PrimCreateSpecResult PrimCreateSpecBuilder::Build(const pxr::UsdStageRefPtr& sta
     if (prim.IsInstanceProxy() || prim.IsInstance())
         return failure("unsupported_source", "Instance semantics cannot be reproduced by a single Create.");
 
-    const auto layers = stage->GetLayerStack();
+    const SdfLayerHandle root =
+        source.source_root_layer ? SdfLayerHandle(source.source_root_layer) : stage->GetRootLayer();
+    auto layers = source.selected_root.IsEmpty() ? stage->GetLayerStack() : source.source_layers;
+    if (!source.selected_root.IsEmpty() && stage->GetSessionLayer()) layers.push_back(stage->GetSessionLayer());
     SdfPrimSpecHandleVector local_specs;
     for (const auto& spec: prim.GetPrimStack())
     {
@@ -172,6 +176,7 @@ PrimCreateSpecResult PrimCreateSpecBuilder::Build(const pxr::UsdStageRefPtr& sta
         TfToken local_type, inherited_type;
         for (const auto& entry: prim.GetPrimStack())
         {
+            if (!source.selected_root.IsEmpty() && entry->GetLayer() == stage->GetRootLayer()) continue;
             auto& type = local_layer(layers, entry->GetLayer()) ? local_type : inherited_type;
             if (type.IsEmpty()) type = entry->GetTypeName();
         }
@@ -190,7 +195,7 @@ PrimCreateSpecResult PrimCreateSpecBuilder::Build(const pxr::UsdStageRefPtr& sta
                            "Internal arcs, layer offsets and reference custom data are not captured.");
         const auto layer =
             spec.payload ? payload_origins.at(payloads.front()) : reference_origins.at(references.front());
-        if (!rebase_asset(asset, layer, stage, spec.reference_path))
+        if (!rebase_asset(asset, layer, stage, root, spec.reference_path))
             return failure("unrepresentable_asset", "The asset arc cannot be expressed relative to this stage root.");
         if (!target.IsEmpty()) spec.reference_path += "<" + target.GetString() + ">";
         result.warnings.push_back("Only this holder's defaults are captured; descendant overrides are excluded and "
@@ -271,7 +276,7 @@ PrimCreateSpecResult PrimCreateSpecBuilder::Build(const pxr::UsdStageRefPtr& sta
         if (captured.type_name == "asset")
         {
             for (auto& asset: captured.value.strings)
-                if (!rebase_asset(asset, source ? source->GetLayer() : stage->GetRootLayer(), stage, asset))
+                if (!rebase_asset(asset, source ? source->GetLayer() : root, stage, root, asset))
                     return failure("unrepresentable_asset",
                                    "Asset default cannot be expressed relative to this stage root: " + name);
         }
