@@ -43,6 +43,15 @@ def _build_extension(env):
     # without this, clang's .os files are shared across targets and rebuilt on every switch.
     if not platform.is_windows:
         extension_env["SHOBJSUFFIX"] = f".{platform.name}.{platform.target}.{platform.arch}.os"
+    # OpenUSD does not mark types such as SdfListOp, SdfAssetPath and VtDictionary visible
+    # on ELF. With godot-cpp's -fvisibility=hidden this library keeps private type_infos for
+    # them, and VtValue type checks against values libusd_ms created fail. Keep functions
+    # and variables hidden, but give types default visibility so their type_infos merge.
+    if platform.is_android:
+        extension_env["CCFLAGS"] = [
+            flag for flag in extension_env["CCFLAGS"] if not str(flag).startswith("-fvisibility")
+        ]
+        extension_env.Append(CCFLAGS=["-fvisibility-ms-compat"])
 
     # Protobuf: runtime include dir + the generated idtxcore.* sources directory.
     # BuildProtobuf() publishes the env keys; GenerateProtoSources() writes the
