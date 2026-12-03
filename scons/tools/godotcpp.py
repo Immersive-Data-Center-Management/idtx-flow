@@ -42,9 +42,13 @@ def _build_godot_cpp(env):
     src.ensure()
 
     print("Building godot-cpp...")
-    env["use_exceptions"] = "yes"
-    env["use_rtti"]       = "yes"
-    env["use_threads"]    = "yes"
+    env["use_exceptions"]     = "yes"
+    env["use_rtti"]           = "yes"
+    env["use_threads"]        = "yes"
+    # Default ELF visibility so C++ RTTI (std::type_info for VtValue::IsHolding
+    # on non-known types like SdfPayloadListOp / SdfReferenceListOp, dynamic_cast)
+    # merges across .so boundaries with libusd_ms.so on Android/Linux.
+    env["symbols_visibility"] = "visible"
 
     if platform.is_android:
         env["platform"] = "android"
