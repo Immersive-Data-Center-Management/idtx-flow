@@ -23,11 +23,35 @@
 #include <pxr/usd/sdf/primSpec.h>
 #include <pxr/usd/sdf/reference.h>
 #include <pxr/usd/usdGeom/metrics.h>
+#include <pxr/usd/usdGeom/xformable.h>
 #include <pxr/usd/usd/stage.h>
 #include <pxr/usd/usd/prim.h>
 
 namespace idtxflow::converter
 {
+/// Read an authored holder transform only when every ordered operation is available at default time.
+/// An unloaded payload may supply missing operations; its partial holder stack is not a complete placement.
+/// Returns false without loading the payload, so callers can use the composed selected view instead.
+inline bool ReadPayloadHolderTransform(const pxr::UsdPrim& holder, pxr::GfMatrix4d* matrix, bool* reset)
+{
+    if (!holder) return false;
+    const pxr::UsdGeomXformable xform(holder);
+    const auto order = xform.GetXformOpOrderAttr();
+    if (!order || !order.HasAuthoredValueOpinion()) return false;
+    pxr::VtTokenArray names;
+    if (!order.Get(&names)) return false;
+    for (const auto& token: names)
+    {
+        auto name = token.GetString();
+        if (name == "!resetXformStack!") continue;
+        if (name.rfind("!invert!", 0) == 0) name.erase(0, 8);
+        const auto attribute = holder.GetAttribute(pxr::TfToken(name));
+        pxr::VtValue value;
+        if (!attribute || !attribute.Get(&value)) return false;
+    }
+    return xform.GetLocalTransformation(matrix, reset);
+}
+
 /// A missing selection means an ordinary import; an empty authored target selects defaultPrim.
 struct PayloadSelection
 {

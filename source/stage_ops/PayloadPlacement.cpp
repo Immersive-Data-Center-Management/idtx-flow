@@ -5,11 +5,13 @@
 #include <pxr/usd/sdf/attributeSpec.h>
 #include <pxr/usd/sdf/changeBlock.h>
 #include <pxr/usd/sdf/primSpec.h>
-#include <pxr/usd/usdGeom/xform.h>
+#include <pxr/usd/usdGeom/xformable.h>
 
 #include <idtxflow_godot/nodes/UsdStageNode3D.h>
 #include <idtxflow/utils/Logger.h>
 #include "nodes/UsdXFormNode3D.h"
+#include "nodes/UsdMeshInstanceNode3D.h"
+#include "converter/BuiltinGeometryPresentation.h"
 
 using namespace godot;
 using namespace pxr;
@@ -105,6 +107,7 @@ void mark_carrier(godot::Node3D* node)
     godot::Dictionary data;
     data["version"] = representation_version;
     data["ready"] = false;
+    data["finalized"] = false;
     data["stage_basis"] = godot::Basis();
     node->set_meta(metadata_key, data);
 }
@@ -123,6 +126,14 @@ bool is_builtin_payload_carrier(const UsdStageNode3D& node)
     return !idtxflow::collab::payload::state(&node).is_empty();
 }
 
+PlacementStatus placement_status(const UsdStageNode3D& node)
+{
+    const Dictionary data = state(&node);
+    if (data.is_empty()) return PlacementStatus::NotPayload;
+    if (bool(data.get("ready", false))) return PlacementStatus::Editable;
+    return bool(data.get("finalized", false)) ? PlacementStatus::Unsupported : PlacementStatus::Pending;
+}
+
 bool get_payload_placement(const UsdStageNode3D& node, Transform3D& raw)
 {
     const Dictionary data = idtxflow::collab::payload::state(&node);
@@ -139,9 +150,8 @@ Transform3D payload_to_display(const UsdStageNode3D& node, const Transform3D& ra
     Transform3D ignored;
     if (!get_payload_placement(node, ignored)) return raw;
     const Dictionary data = idtxflow::collab::payload::state(&node);
-    const Basis presentation = data["presentation"];
     const Basis stage_basis = data["stage_basis"];
-    return Transform3D(stage_basis * presentation * raw.basis * presentation.inverse(), stage_basis.xform(raw.origin));
+    return Transform3D(stage_basis * raw.basis, stage_basis.xform(raw.origin));
 }
 
 Transform3D payload_from_display(const UsdStageNode3D& node, const Transform3D& display)
@@ -149,10 +159,8 @@ Transform3D payload_from_display(const UsdStageNode3D& node, const Transform3D& 
     Transform3D ignored;
     if (!get_payload_placement(node, ignored)) return display;
     const Dictionary data = idtxflow::collab::payload::state(&node);
-    const Basis presentation = data["presentation"];
     const Basis stage_inverse = static_cast<Basis>(data["stage_basis"]).inverse();
-    return Transform3D(presentation.inverse() * stage_inverse * display.basis * presentation,
-                       stage_inverse.xform(display.origin));
+    return Transform3D(stage_inverse * display.basis, stage_inverse.xform(display.origin));
 }
 
 void apply_payload_presentation(UsdStageNode3D& node, const Transform3D& raw)
@@ -167,7 +175,13 @@ void apply_payload_presentation(UsdStageNode3D& node, const Transform3D& raw)
     if (ObjectDB::get_instance(identity) != &node) return;
     if (ready)
         if (Node3D* root = node.find_prim_node(root_path))
-            root->set_transform(Transform3D(static_cast<Basis>(data["presentation"]), Vector3()));
+        {
+            const auto stage = node.get_stage();
+            const auto prim = stage ? stage->GetPrimAtPath(SdfPath(root_path.utf8().get_data())) : UsdPrim();
+            root->set_transform(Transform3D(
+                converter::builtin::apply_spine_axis(Basis(), converter::builtin::spine_axis_for(prim, root)),
+                Vector3()));
+        }
 }
 
 void update_payload_placement(UsdStageNode3D& node, const Transform3D& raw, bool author_override)
@@ -242,64 +256,64 @@ void record_payload_placement(UsdStageNode3D& node, const Transform3D& raw, bool
     node.set_meta("USD_OVERRIDE_LAYER", String(content.c_str()));
 }
 
-void finalize_payload_placement(UsdStageNode3D& node, const std::vector<Node3D*>& roots)
+bool finalize_payload_placement(UsdStageNode3D& node, const std::vector<Node3D*>& roots)
 {
     Dictionary data = idtxflow::collab::payload::state(&node);
     const auto stage = node.get_stage();
-    if (data.is_empty() || !stage) return;
-    if (roots.size() != 1)
-    {
-        node.remove_meta(idtxflow::collab::payload::metadata_key);
-        return;
-    }
+    if (data.is_empty() || !stage) return false;
+    // Keep unsupported carriers identifiable so local edits cannot bypass placement validation.
+    data["ready"] = false;
+    data["finalized"] = true;
+    // Unsupported roots keep their source transform on the converted root, not on the carrier.
+    const Transform3D carrier_display(static_cast<Basis>(data["stage_basis"]), Vector3());
+    data["display"] = carrier_display;
+    node.set_meta(metadata_key, data);
+    const uint64_t node_id = node.get_instance_id();
+    PresentationScope presentation_scope;
+    node.set_transform(carrier_display);
+    if (ObjectDB::get_instance(node_id) != &node) return false;
+    if (roots.size() != 1) return false;
     const SdfPath selected_path = node.get_conversion_root();
-    const UsdPrim default_prim =
+    const UsdPrim selected_prim =
         selected_path.IsEmpty() ? stage->GetDefaultPrim() : stage->GetPrimAtPath(selected_path);
-    if (!default_prim || !default_prim.IsA<UsdGeomXform>())
-    {
-        node.remove_meta(idtxflow::collab::payload::metadata_key);
-        return;
-    }
+    const UsdGeomXformable xformable(selected_prim);
+    if (!xformable || xformable.TransformMightBeTimeVarying() || xformable.GetResetXformStack()) return false;
     // Tree-entry observers can retire a converted root before finalization.
-    auto* root = Object::cast_to<UsdXformNode3D>(node.find_prim_node(String(default_prim.GetPath().GetText())));
-    if (!root || root->get_parent() != &node || root->get_class() != StringName("UsdXformNode3D") ||
-        root->get_prim_path() != String(default_prim.GetPath().GetText()) || root->get_animation().is_valid())
-    {
-        // Unsupported root representations retain their ordinary converter behavior.
-        node.remove_meta(idtxflow::collab::payload::metadata_key);
-        return;
-    }
+    Node3D* root = node.find_prim_node(String(selected_prim.GetPath().GetText()));
+    if (!root || root->get_parent() != &node) return false;
+    const auto* xform = Object::cast_to<UsdXformNode3D>(root);
+    const auto* mesh = Object::cast_to<UsdMeshInstanceNode3D>(root);
+    const bool supported =
+        (xform && root->get_class() == StringName("UsdXformNode3D") && !xform->get_animation().is_valid()) ||
+        (mesh && root->get_class() == StringName("UsdMeshInstanceNode3D") && !mesh->get_animation().is_valid());
+    if (!supported) return false;
 
     GfMatrix4d matrix(1.0);
     bool reset_stack = false;
     bool update_override = false;
-    if (!UsdGeomXformable(default_prim).GetLocalTransformation(&matrix, &reset_stack)) return;
+    if (!UsdGeomXformable(selected_prim).GetLocalTransformation(&matrix, &reset_stack)) return false;
     UsdStageNode3D* owner = containing_stage(&node);
     if (owner && owner->get_stage())
     {
         const UsdPrim holder = owner->get_stage()->GetPrimAtPath(SdfPath(node.get_prim_path().utf8().get_data()));
-        if (holder && holder.HasAttribute(UsdGeomTokens->xformOpOrder))
+        if (holder)
         {
             GfMatrix4d latest(1.0);
-            if (UsdGeomXformable(holder).GetLocalTransformation(&latest, &reset_stack))
+            if (converter::ReadPayloadHolderTransform(holder, &latest, &reset_stack))
             {
                 update_override = matrix != latest;
                 matrix = latest;
             }
         }
     }
+    if (reset_stack) return false;
     data["ready"] = true;
     // Payload contents inherit the containing stage's axes and units, as in USD composition.
-    data["presentation"] = Basis();
-    data["root_path"] = String(default_prim.GetPath().GetText());
+    data["root_path"] = String(selected_prim.GetPath().GetText());
     data["raw"] = payload_raw_transform(matrix);
     node.set_meta(idtxflow::collab::payload::metadata_key, data);
-    // Presentation callbacks may retire the containing stage before its index is rebuilt.
-    const uint64_t owner_id = owner ? owner->get_instance_id() : 0;
     update_payload_placement(node, payload_raw_transform(matrix), update_override);
-    owner = owner_id ? Object::cast_to<UsdStageNode3D>(ObjectDB::get_instance(owner_id)) : nullptr;
-    if (owner)
-        if (auto* bridge = owner->get_or_create_bridge()) bridge->build_index();
+    return ObjectDB::get_instance(node_id) == &node;
 }
 
 } // namespace idtxflow::collab::payload

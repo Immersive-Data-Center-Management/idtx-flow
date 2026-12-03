@@ -287,9 +287,9 @@ Client-side:
   compose into the outer stage namespace; unloaded payloads use separate nested
   stage nodes. Moving a supported payload holder can sync its placement, but
   editing a nested payload child does not automatically reach the outer session.
-- **Payload placement editing requires a nonanimated built-in `Xform` selected
-  root** — any number of descendants is supported. Correct placement editing is
-  not guaranteed for direct geometry or animated roots.
+- **Payload placement editing does not support animated root transforms, reset
+  transform stacks or custom root representations.** Unsupported local placement
+  edits are reverted.
 - **Structural requests require a live session** — Create/Delete/Restore enter
   through `IdtxClient`. `local_authoring` enables transform authoring; it does not
   provide standalone structural editing.

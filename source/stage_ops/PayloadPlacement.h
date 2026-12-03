@@ -8,18 +8,20 @@
  * separately converted asset root. Editable placement belongs to the carrier so moving the
  * asset cannot apply its source or creation transform a second time through the nested root.
  *
- * For supported roots, the nested root is identity and inherits the containing stage's conversion.
+ * For supported roots, the nested root retains only geometry-axis presentation and inherits the
+ * containing stage's conversion.
  * Raw/display helpers keep Godot's up-axis and unit adjustments out of authored USD transforms.
  * Placement state and nested USD overrides follow local and external edits. Deferred conversion
  * completion uses the holder's current transform in its containing USD stage when available.
  *
- * Placement handling supports one nonanimated built-in UsdXformNode3D matching the source stage's
- * Xform default prim; that root may contain many descendants. Other root representations keep
- * their ordinary conversion behavior. Synchronizing edits to individual payload descendants is
- * outside this module's scope.
+ * Placement handling supports one static built-in Xform or mesh representation of the composed
+ * selected Xformable prim; that root may contain many descendants. Other root representations
+ * retain their conversion behavior but do not permit local payload placement edits. Synchronizing
+ * edits to individual payload descendants is outside this module's scope.
  *
  * Operations borrow nodes on the main thread; serialized representation state stays on the node.
- * StageBridge coordinates edits, while the owning node supplies loading and attachment timing.
+ * StageBridge coordinates edits, while the owning node supplies loading and attachment timing,
+ * bridge indexing and activity confirmation after placement initialization.
  * Initialization and external presentation updates suppress automatic transform authoring;
  * local edits record state without consuming Godot's pending transform notifications.
  */
@@ -68,7 +70,17 @@ void record_stage_basis(godot::Node3D* node);
 /// Identify a versioned built-in payload carrier, including one awaiting source conversion.
 /// This tests metadata presence/version, not completion of the converted root.
 bool is_builtin_payload_carrier(const UsdStageNode3D& node);
-/// Read the stored raw placement after supported default-root initialization.
+/// Readiness and transform-edit capability of a built-in payload representation.
+enum class PlacementStatus
+{
+    NotPayload,
+    Pending,
+    Unsupported,
+    Editable
+};
+/// Pending conversion and unsupported composed roots must not author local placement.
+PlacementStatus placement_status(const UsdStageNode3D& node);
+/// Read the stored raw placement after supported selected-root initialization.
 /// Return false without changing raw when placement is unavailable.
 bool get_payload_placement(const UsdStageNode3D& node, godot::Transform3D& raw);
 /// Convert raw USD placement to this carrier's fixed coordinate presentation.
@@ -87,9 +99,10 @@ void apply_payload_presentation(UsdStageNode3D& node, const godot::Transform3D& 
 /// Use for external updates and initialization; local transform notifications use record_payload_placement.
 void update_payload_placement(UsdStageNode3D& node, const godot::Transform3D& raw, bool author_override = true);
 
-/// Normalize one nonanimated built-in Xform default root, preferring the current containing-stage opinion.
+/// Normalize one static built-in Xformable selected root, preferring the current containing-stage opinion.
 /// Fall back to composed source placement when that opinion is unavailable.
-/// Unsupported root representations lose the carrier marker.
-void finalize_payload_placement(UsdStageNode3D& node, const std::vector<godot::Node3D*>& roots);
+/// Unsupported root representations retain a noneditable carrier marker.
+/// Return true when supported placement was initialized and the carrier survived presentation callbacks.
+bool finalize_payload_placement(UsdStageNode3D& node, const std::vector<godot::Node3D*>& roots);
 
 } // namespace idtxflow::collab::payload

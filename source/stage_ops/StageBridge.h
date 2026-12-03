@@ -36,10 +36,13 @@
 #include <idtxflow/net/ports/IStageBridge.h>
 #include <idtxflow/utils/Logger.h>
 
-#include "TransformCodec.h"
 #include "StageTransformMapping.h"
 
 class UsdStageNode3D;
+namespace idtxflow::converter::builtin
+{
+enum class SpineAxis;
+}
 
 namespace idtxflow
 {
@@ -191,9 +194,8 @@ class StageBridge : public net::ports::IStageBridge, public pxr::TfWeakBase
     // The spine axis baked into the Godot basis at load time for this prim's
     // marked built-in Cone/Cylinder/Capsule visual, or SpineAxis::None when no
     // built-in spine-axis presentation is established (Plane, unmarked or missing nodes).
-    // Keep the type set in sync with StageConverter's Cylinder/Cone/Capsule branches.
-    xform::SpineAxis spine_axis_for(const std::string& prim_path) const;
-    xform::SpineAxis spine_axis_for(const std::string& prim_path, const godot::Node3D* node) const;
+    // BuiltinGeometryPresentation supplies the shared marked-visual axis lookup.
+    converter::builtin::SpineAxis spine_axis_for(const std::string& prim_path, const godot::Node3D* node) const;
 
     UsdStageNode3D* stage_node_ = nullptr; // non-owning
     pxr::UsdStageRefPtr stage_;
