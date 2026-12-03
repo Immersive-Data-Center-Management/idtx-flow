@@ -156,6 +156,9 @@ struct Retained
     bool preserve_display_placement = false;
     bool suspended = false;
     RuntimeSettings original;
+    // A carrier's activity when its nested stage was last reconciled
+    String nested_activity;
+    bool has_nested_activity = false;
 };
 
 struct ContentNode
@@ -452,6 +455,7 @@ struct StageActivityController::State
                 saved.has_confirmed = false;
                 saved.has_authoritative_display = false;
                 saved.preserve_display_placement = false;
+                saved.has_nested_activity = false;
             }
             Transform3D display;
             if (preparation && !saved.has_confirmed)
@@ -466,17 +470,24 @@ struct StageActivityController::State
             {
                 remember_authoritative(saved, display);
             }
-            const bool active = String(activity_of(content.path)["status"]) == "active";
-            if (!active)
+            const Dictionary activity = activity_of(content.path);
+            const String status = activity["status"];
+            if (status != "active")
             {
                 corrections.insert(content.identity);
                 if (!suspend(content.identity)) return false;
             }
             else if (saved.suspended)
                 corrections.insert(content.identity);
-            if (content.nested_stage && !preparation)
+            // The nested stage depends on this stage only through the carrier's activity,
+            // so it is reconciled when that changes, not on every pass over this stage.
+            const String nested_activity = status + String(activity["blocker_path"]);
+            if (content.nested_stage && !preparation &&
+                (!saved.has_nested_activity || saved.nested_activity != nested_activity))
                 if (auto* nested = Object::cast_to<UsdStageNode3D>(node_of(guard, content.identity)))
                 {
+                    saved.nested_activity = nested_activity;
+                    saved.has_nested_activity = true;
                     nested->get_activity_controller().reconcile();
                     if (!owner_of(guard, expected_generation)) return false;
                 }
