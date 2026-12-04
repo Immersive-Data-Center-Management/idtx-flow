@@ -151,7 +151,7 @@ inline godot::BaseMaterial3D::TextureChannel get_material_texture_channel(const 
 template <>
 inline std::optional<godot::Ref<godot::StandardMaterial3D>> UsdTypeConverter<types::TargetEngineGodot>::toMaterial(
     const types::MaterialDescription<godot::Ref<godot::Texture2D>>& material_description,
-    const pxr::UsdStageRefPtr& stage)
+    const pxr::UsdStageRefPtr& stage, const pxr::SdfLayerHandle& source_anchor)
 {
     using TextureType = types::TargetEngineTypes<types::TargetEngineGodot>::Texture;
     using TypeConverter = UsdTypeConverter<types::TargetEngineGodot>;
@@ -171,7 +171,7 @@ inline std::optional<godot::Ref<godot::StandardMaterial3D>> UsdTypeConverter<typ
             {
                 const types::TextureDescription<TextureType>& textureDescription = texture->value();
                 if (auto godotTexture = UsdAssetConverter<types::TargetEngineGodot>::LoadTextureWithResolver(
-                        textureDescription.filePath, stage, TexturePurpose::COLOR_TEXTURE))
+                        textureDescription.filePath, stage, TexturePurpose::COLOR_TEXTURE, nullptr, source_anchor))
                     standard_material->set_texture(godot::BaseMaterial3D::TEXTURE_ALBEDO, godotTexture.value());
                 // for diffuse textures use the scale as base color tint
                 godot::Color albedo = TypeConverter::toColor(textureDescription.scale);
@@ -197,7 +197,7 @@ inline std::optional<godot::Ref<godot::StandardMaterial3D>> UsdTypeConverter<typ
             {
                 const types::TextureDescription<TextureType>& textureDescription = texture->value();
                 if (auto godotTexture = UsdAssetConverter<types::TargetEngineGodot>::LoadTextureWithResolver(
-                        textureDescription.filePath, stage, TexturePurpose::METALLIC_TEXTURE))
+                        textureDescription.filePath, stage, TexturePurpose::METALLIC_TEXTURE, nullptr, source_anchor))
                     standard_material->set_texture(godot::BaseMaterial3D::TEXTURE_METALLIC, godotTexture.value());
 
                 // even though multiple textures may have different scaling and offset authored in USD, Godot does only
@@ -226,7 +226,7 @@ inline std::optional<godot::Ref<godot::StandardMaterial3D>> UsdTypeConverter<typ
             {
                 const types::TextureDescription<TextureType>& textureDescription = texture->value();
                 if (auto godotTexture = UsdAssetConverter<types::TargetEngineGodot>::LoadTextureWithResolver(
-                        textureDescription.filePath, stage, TexturePurpose::ROUGHNESS_TEXTURE))
+                        textureDescription.filePath, stage, TexturePurpose::ROUGHNESS_TEXTURE, nullptr, source_anchor))
                     standard_material->set_texture(godot::BaseMaterial3D::TEXTURE_ROUGHNESS, godotTexture.value());
 
                 // even though multiple textures may have different scaling and offset authored in USD, Godot does only
@@ -263,7 +263,7 @@ inline std::optional<godot::Ref<godot::StandardMaterial3D>> UsdTypeConverter<typ
             {
                 const types::TextureDescription<TextureType>& textureDescription = texture->value();
                 if (auto godotTexture = UsdAssetConverter<types::TargetEngineGodot>::LoadTextureWithResolver(
-                        textureDescription.filePath, stage, TexturePurpose::COLOR_TEXTURE))
+                        textureDescription.filePath, stage, TexturePurpose::COLOR_TEXTURE, nullptr, source_anchor))
                     standard_material->set_texture(godot::BaseMaterial3D::TEXTURE_EMISSION, godotTexture.value());
 
                 // even though multiple textures may have different scaling and offset authored in USD, Godot does only
@@ -284,7 +284,7 @@ inline std::optional<godot::Ref<godot::StandardMaterial3D>> UsdTypeConverter<typ
             {
                 const types::TextureDescription<TextureType>& textureDescription = texture->value();
                 if (auto godotTexture = UsdAssetConverter<types::TargetEngineGodot>::LoadTextureWithResolver(
-                        textureDescription.filePath, stage, TexturePurpose::NORMAL_TEXTURE))
+                        textureDescription.filePath, stage, TexturePurpose::NORMAL_TEXTURE, nullptr, source_anchor))
                     standard_material->set_texture(godot::BaseMaterial3D::TEXTURE_NORMAL, godotTexture.value());
 
                 // even though multiple textures may have different scaling and offset authored in USD, Godot does only
@@ -301,7 +301,7 @@ inline std::optional<godot::Ref<godot::StandardMaterial3D>> UsdTypeConverter<typ
             {
                 const types::TextureDescription<TextureType>& textureDescription = texture->value();
                 if (auto godotTexture = UsdAssetConverter<types::TargetEngineGodot>::LoadTextureWithResolver(
-                        textureDescription.filePath, stage, TexturePurpose::COLOR_TEXTURE))
+                        textureDescription.filePath, stage, TexturePurpose::COLOR_TEXTURE, nullptr, source_anchor))
                     standard_material->set_texture(godot::BaseMaterial3D::TEXTURE_AMBIENT_OCCLUSION,
                                                    godotTexture.value());
 
@@ -344,7 +344,7 @@ inline std::optional<godot::Ref<godot::StandardMaterial3D>> UsdTypeConverter<typ
             {
                 const types::TextureDescription<TextureType>& textureDescription = texture->value();
                 if (auto godotTexture = UsdAssetConverter<types::TargetEngineGodot>::LoadTextureWithResolver(
-                        textureDescription.filePath, stage, TexturePurpose::COLOR_TEXTURE))
+                        textureDescription.filePath, stage, TexturePurpose::COLOR_TEXTURE, nullptr, source_anchor))
                     standard_material->set_texture(godot::BaseMaterial3D::TEXTURE_CLEARCOAT, godotTexture.value());
 
                 // even though multiple textures may have different scaling and offset authored in USD, Godot does only

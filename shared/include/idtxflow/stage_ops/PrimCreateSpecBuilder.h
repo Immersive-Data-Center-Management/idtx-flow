@@ -8,6 +8,7 @@
  * provenance and explicit representability checks. Does not author or load USD.
  */
 #include <idtxflow/net/model/Types.h>
+#include <idtxflow/converter/UsdPayloadView.h>
 #include <pxr/usd/usd/stage.h>
 
 namespace idtxflow::stage_ops
@@ -38,7 +39,9 @@ class PrimCreateSpecBuilder
 {
   public:
     /// Capture an active defined prim at default time without mutation or payload loading.
-    /// Asset identities are prepared for reuse within the same stage root context.
-    static PrimCreateSpecResult Build(const pxr::UsdStageRefPtr& stage, const pxr::SdfPath& path);
+    /// Asset identities are prepared for reuse within the same original stage root context.
+    /// Supply source context for a selected payload view to exclude its synthetic composition arc.
+    static PrimCreateSpecResult Build(const pxr::UsdStageRefPtr& stage, const pxr::SdfPath& path,
+                                      const converter::StageSourceContext& source = {});
 };
 } // namespace idtxflow::stage_ops

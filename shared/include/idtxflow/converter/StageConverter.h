@@ -125,10 +125,12 @@ class UsdStageConverter
      * Instantiate the UsdStageConverter
      * @param inOwningEntity The game engine specific entity owning the entities converted from USD
      * @param inResourceCache The resource cache to be used to cache textures and materials for re-use during conversion
+     * @param source Original source layer and selected root when converting a payload view; empty for ordinary stages.
      */
     UsdStageConverter(typename Types::OwningEntity* inOwningEntity = nullptr,
-                      cache::UsdResourceCache<TargetEngine>* inResourceCache = nullptr)
+                      cache::UsdResourceCache<TargetEngine>* inResourceCache = nullptr, StageSourceContext source = {})
     {
+        SourceContext = std::move(source);
         OwningEntity = inOwningEntity;
         ResourceCache = inResourceCache;
     };
@@ -149,6 +151,7 @@ class UsdStageConverter
                                                 typename Types::ConvertedEntity* rootEntity = nullptr)
     {
         Stage = stage;
+        if (SourceContext.selected_root.IsEmpty()) SourceContext.source_root_layer = stage->GetRootLayer();
         StageUpAxis = pxr::UsdGeomGetStageUpAxis(stage);
         StageMetersPerUnit = pxr::UsdGeomGetStageMetersPerUnit(stage);
         if (StageMetersPerUnit == 0.0) StageMetersPerUnit = 0.01;
@@ -158,13 +161,16 @@ class UsdStageConverter
         StageAnimationEnd = stage->GetEndTimeCode() / StageTimecodesPerSec;
         StageAnimationLength = StageAnimationEnd - StageAnimationStart;
 
-        std::vector<typename Types::ConvertedEntity*> convertedEntities =
-            ConvertPrims(stage, stage->TraverseAll(), rootEntity);
+        std::vector<typename Types::ConvertedEntity*> convertedEntities;
+        if (SourceContext.selected_root.IsEmpty())
+            convertedEntities = ConvertPrims(stage, stage->TraverseAll(), rootEntity);
+        else if (auto root = stage->GetPrimAtPath(SourceContext.selected_root))
+            convertedEntities = ConvertPrims(stage, pxr::UsdPrimRange::AllPrims(root), rootEntity);
         StagePrototypeMap.clear();
 
         // return the stage conversation result. This will instantiate the StageHandle that will perform anything
         // that is bound to the lifetime of the convertion outcome, eg. configure the ExecBridge
-        return {StageHandle(Stage), ConvertStagePostProcess(convertedEntities)};
+        return {StageHandle(Stage, SourceContext), ConvertStagePostProcess(convertedEntities)};
     }
 
     /**
@@ -193,6 +199,7 @@ class UsdStageConverter
                                                                  const pxr::UsdPrim& prim, bool applyStageBake)
     {
         Stage = stage;
+        if (SourceContext.selected_root.IsEmpty()) SourceContext.source_root_layer = stage->GetRootLayer();
         StageUpAxis = pxr::UsdGeomGetStageUpAxis(stage);
         StageMetersPerUnit = pxr::UsdGeomGetStageMetersPerUnit(stage);
         if (StageMetersPerUnit == 0.0) StageMetersPerUnit = 0.01;
@@ -201,6 +208,8 @@ class UsdStageConverter
         StageAnimationStart = stage->GetStartTimeCode() / StageTimecodesPerSec;
         StageAnimationEnd = stage->GetEndTimeCode() / StageTimecodesPerSec;
         StageAnimationLength = StageAnimationEnd - StageAnimationStart;
+
+        if (!SourceContext.selected_root.IsEmpty() && !prim.GetPath().HasPrefix(SourceContext.selected_root)) return {};
 
         // rootEntity == nullptr so the subtree's top prim is returned as a root
         // entity (detached) rather than parented onto a caller-supplied node.
@@ -365,7 +374,7 @@ class UsdStageConverter
             // in case the prim is a xformable, we extract the transform matrix for it. Otherwise we use the default
             // identity matrix as transform
             class pxr::GfMatrix4d transform;
-            if (usdPrim.IsA<pxr::UsdGeomXform>())
+            if (pxr::UsdGeomXformable(usdPrim) || usdPrim.HasAttribute(pxr::UsdGeomTokens->xformOpOrder))
             {
                 pxr::UsdGeomXformable xformable(usdPrim);
                 bool resets;
@@ -393,48 +402,67 @@ class UsdStageConverter
                 {
                     if (payloadLayer->HasDefaultPrim())
                         targetPath = pxr::SdfPath::AbsoluteRootPath().AppendChild(payloadLayer->GetDefaultPrim());
-                    else
-                        targetPath = pxr::SdfPath::AbsoluteRootPath();
                 }
             }
             else
             {
                 targetPath = payloadPrimPath;
             }
+            if (targetPath.IsEmpty() || !targetPath.IsAbsolutePath() || !targetPath.IsPrimPath())
+            {
+                IDTX_LOG(IDTX_WARN, "Payload '{}' requires a valid target or source defaultPrim", payloadUri);
+                return ConvertPrimWithPayload(usdPrim, payloadUri, {payloadPrimPath, {}},
+                                              TypeConverter::toTransform(transform), {});
+            }
+            // CopySpec does not create destination ancestors for a nested selected target.
+            if (!targetPath.GetParentPath().IsAbsoluteRootPath())
+                pxr::SdfCreatePrimInLayer(overrideLayer, targetPath.GetParentPath());
+            bool copied = false;
             // copy the prim spec into the layer (either from the current session layer, that would be the
             // override layer for a nested paylod prim, or the stages root layer. If the prim exists in both
             // we need to compose them as the sesion layer may provide a stronger opinion to things in the
             // root layer that would get lost when only grabbing the primSpec from the session layer
             pxr::SdfLayerHandle sessionLayer = usdPrim.GetStage()->GetSessionLayer();
             pxr::SdfPrimSpecHandle sessionPrimSpec = sessionLayer->GetPrimAtPath(usdPrim.GetPath());
-            pxr::SdfLayerHandle rootLayer = usdPrim.GetStage()->GetRootLayer();
+            pxr::SdfLayerHandle rootLayer = SourceContext.source_root_layer;
             pxr::SdfPrimSpecHandle rootPrimSpec = rootLayer->GetPrimAtPath(usdPrim.GetPath());
-            if (sessionPrimSpec && rootPrimSpec)
+            if (!rootPrimSpec)
+                for (const auto& spec: usdPrim.GetPrimStack())
+                    if (spec->GetLayer() != sessionLayer && spec->GetLayer() != Stage->GetRootLayer())
+                    {
+                        rootPrimSpec = spec;
+                        rootLayer = spec->GetLayer();
+                        break;
+                    }
+            if (sessionPrimSpec && rootPrimSpec && rootPrimSpec->GetPath() == usdPrim.GetPath())
             {
                 // we need to compose both layers to pass the composed prim spec as override layer to
                 // the postponed payload handling to provide a complete picture there
                 pxr::UsdStageRefPtr composerStage = pxr::UsdStage::CreateInMemory();
-                composerStage->GetRootLayer()->GetSubLayerPaths().push_back(rootLayer->GetIdentifier());
                 composerStage->GetRootLayer()->GetSubLayerPaths().push_back(sessionLayer->GetIdentifier());
+                composerStage->GetRootLayer()->GetSubLayerPaths().push_back(rootLayer->GetIdentifier());
                 pxr::SdfLayerRefPtr composedLayer = pxr::UsdUtilsFlattenLayerStack(composerStage);
 
-                std::string content;
-                composerStage->GetRootLayer()->ExportToString(&content);
-                composedLayer->ExportToString(&content);
-
                 // copy the composed version into the override layer
-                pxr::SdfCopySpec(composedLayer, // composerStage->GetRootLayer(),
-                                 usdPrim.GetPath(), overrideLayer, targetPath);
+                copied = composedLayer && pxr::SdfCopySpec(composedLayer, usdPrim.GetPath(), overrideLayer, targetPath);
             }
             else if (sessionPrimSpec)
             {
                 // there is only the session spec for this prim - copy it
-                pxr::SdfCopySpec(usdPrim.GetStage()->GetSessionLayer(), usdPrim.GetPath(), overrideLayer, targetPath);
+                copied = pxr::SdfCopySpec(sessionLayer, usdPrim.GetPath(), overrideLayer, targetPath);
             }
-            else
+            else if (rootPrimSpec)
             {
                 // there is only the root spec for this prim - copy it
-                pxr::SdfCopySpec(usdPrim.GetStage()->GetRootLayer(), usdPrim.GetPath(), overrideLayer, targetPath);
+                copied = pxr::SdfCopySpec(rootLayer, rootPrimSpec->GetPath(), overrideLayer, targetPath);
+            }
+            if (!copied)
+            {
+                IDTX_LOG(IDTX_WARN, "Cannot copy direct holder opinions for payload '{}' at '{}'", payloadUri,
+                         usdPrim.GetPath().GetString());
+                return ConvertPrimWithPayload(usdPrim, payloadUri,
+                                              {payloadPrimPath, targetPath, "Cannot prepare payload holder overrides"},
+                                              TypeConverter::toTransform(transform), {});
             }
 
             // in the target layer we need to remove the payload and we need to adjust any path references
@@ -456,7 +484,7 @@ class UsdStageConverter
             // identifier is required to be unique when the same referred payload is used. Thus extract the unique part
             // of the anonymous id the layer is created with and use it as "filename" part of the layer identifyer.
             std::string layerPath =
-                std::filesystem::path(usdPrim.GetStage()->GetRootLayer()->GetRealPath()).parent_path().string();
+                std::filesystem::path(SourceContext.source_root_layer->GetRealPath()).parent_path().string();
             std::string lp;
             pxr::SdfLayer::FileFormatArguments args;
             pxr::SdfLayer::SplitIdentifier(overrideLayer->GetIdentifier(), &lp, &args);
@@ -466,7 +494,8 @@ class UsdStageConverter
                 layerPath + "/" + helper::uuid_v4() + ".usda", pxr::SdfLayer::FileFormatArguments{});
             overrideLayer->SetIdentifier(layer_identifier);
 
-            return ConvertPrimWithPayload(usdPrim, payloadUri, TypeConverter::toTransform(transform), overrideLayer);
+            return ConvertPrimWithPayload(usdPrim, payloadUri, {payloadPrimPath, targetPath},
+                                          TypeConverter::toTransform(transform), overrideLayer);
         }
 
         // for any prim type that is not a payload one, check if there is an extension/plugin registered to handle it
@@ -612,7 +641,7 @@ class UsdStageConverter
     {
         UsdMaterialConverter<TargetEngine> materialConverter;
         std::optional<types::MaterialDescription<typename UsdMaterialConverter<TargetEngine>::TextureType>>
-            materialDescription = materialConverter.Convert(usdMaterial);
+            materialDescription = materialConverter.Convert(usdMaterial, SourceContext.source_root_layer);
         std::optional<typename Types::Material> material = std::nullopt;
 
         if (materialDescription.has_value())
@@ -625,7 +654,7 @@ class UsdStageConverter
             }
             else
             {
-                material = TypeConverter::toMaterial(materialDesc, Stage);
+                material = TypeConverter::toMaterial(materialDesc, Stage, SourceContext.source_root_layer);
                 if (ResourceCache && material.has_value())
                 {
                     ResourceCache->CacheMaterial(materialDesc.id, material.value());
@@ -642,10 +671,12 @@ class UsdStageConverter
      * composed into the stage.
      * @param usdPrim The Prim to be converted
      * @param payloadUri The extracted payload source URI/path the prim could be loaded from.
+     * @param selection Authored source target and the resolved path receiving holder overrides.
      * @param transform The transform of the prim if it is a xformable or the identity transform
      * @return
      */
     typename Types::ConvertedEntity* ConvertPrimWithPayload(const pxr::UsdPrim& usdPrim, const std::string& payloadUri,
+                                                            const PayloadSelection& selection,
                                                             const typename Types::Transform& transform,
                                                             const pxr::SdfLayerRefPtr& overrideLayer);
 
@@ -1222,6 +1253,9 @@ class UsdStageConverter
     double StageAnimationLength;
     // Store the converted prims that act as prototypes while converting pseudo-instance prims
     std::map<pxr::SdfPath, void*> StagePrototypeMap;
+    /// Source identity remains separate from a generated selected-subtree composition view.
+    StageSourceContext SourceContext;
+
     // Store the resource cache that will be used during convertion of the stage
     cache::UsdResourceCache<TargetEngine>* ResourceCache;
 };

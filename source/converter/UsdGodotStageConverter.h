@@ -663,7 +663,7 @@ inline godot::Node3D* UsdStageConverter<types::TargetEngineGodot>::ConvertSkelet
         node->set_skin(skin);
         node->set_skeleton(skeleton);
         node->set_name(skinTarget.Name.c_str());
-        node->set_stage_path(Stage->GetRootLayer()->GetRealPath().c_str());
+        node->set_stage_path(SourceContext.source_root_layer->GetRealPath().c_str());
         // TODO: check if required, as all nodes converted from an usdPrim implement IUsdNode3D
         node->set_meta("USD_NODE", true);
 
@@ -738,8 +738,8 @@ inline godot::Node3D* UsdStageConverter<types::TargetEngineGodot>::ConvertGprimP
 
 template <>
 inline godot::Node3D* UsdStageConverter<types::TargetEngineGodot>::ConvertPrimWithPayload(
-    const pxr::UsdPrim& usd_prim, const std::string& payload_uri, const godot::Transform3D& transform,
-    const pxr::SdfLayerRefPtr& override_layer)
+    const pxr::UsdPrim& usd_prim, const std::string& payload_uri, const PayloadSelection& selection,
+    const godot::Transform3D& transform, const pxr::SdfLayerRefPtr& override_layer)
 {
     if (payload_uri.empty()) return nullptr;
 
@@ -748,6 +748,12 @@ inline godot::Node3D* UsdStageConverter<types::TargetEngineGodot>::ConvertPrimWi
     // A payload owns a nested conversion but its editable placement belongs to the containing stage.
     UsdStageNode3D* stage_node = memnew(UsdStageNode3D);
     idtxflow::collab::payload::mark_carrier(stage_node);
+    // Selection survives even when this root has no supported editable-placement representation.
+    godot::Dictionary source_selection;
+    source_selection["target"] = selection.authored_target.GetText();
+    source_selection["override_target"] = selection.override_target.GetText();
+    source_selection["error"] = selection.error.c_str();
+    stage_node->set_meta("USD_PAYLOAD_SELECTION", source_selection);
     stage_node->set_meta("USD_PARENT_MPU", static_cast<float>(StageMetersPerUnit));
     stage_node->set_meta("USD_PARENT_UP", StageUpAxis.GetString().c_str());
 
@@ -756,9 +762,10 @@ inline godot::Node3D* UsdStageConverter<types::TargetEngineGodot>::ConvertPrimWi
     // with the node to survive packaging and re-instantiation. Thus store content and identifier of the layer in the
     // metadata of the node
     std::string override_layer_content;
-    override_layer->ExportToString(&override_layer_content);
+    if (override_layer) override_layer->ExportToString(&override_layer_content);
     stage_node->set_meta("USD_OVERRIDE_LAYER", override_layer_content.c_str());
-    stage_node->set_meta("USD_OVERRIDE_LAYERID", override_layer->GetIdentifier().c_str());
+    stage_node->set_meta("USD_OVERRIDE_LAYERID",
+                         (override_layer ? override_layer->GetIdentifier() : std::string()).c_str());
     // setting the stage uri will trigger the loading of the stage and conversion either immediately or
     // on `_ready()` of the node
     stage_node->set_stage_uri(payload_uri.c_str());
@@ -829,11 +836,11 @@ inline godot::Node3D* UsdStageConverter<types::TargetEngineGodot>::ConvertPrimPo
     usd_node->set_prim_name(usd_prim.GetName().GetText());
     usd_node->set_prim_path(usd_prim.GetPath().GetText());
     usd_node->set_prim_type(usd_prim.GetTypeName().GetText());
-    usd_node->set_stage_path(Stage->GetRootLayer()->GetRealPath().c_str());
+    usd_node->set_stage_path(SourceContext.source_root_layer->GetRealPath().c_str());
 
     if (auto* carrier = godot::Object::cast_to<UsdStageNode3D>(converted_prim);
         carrier && idtxflow::collab::payload::is_builtin_payload_carrier(*carrier))
-        idtxflow::collab::payload::initialize_attributes(*carrier, usd_prim);
+        idtxflow::collab::payload::initialize_attributes(*carrier, usd_prim, SourceContext.source_root_layer);
 
     return converted_prim;
 }

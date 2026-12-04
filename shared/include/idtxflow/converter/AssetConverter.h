@@ -30,10 +30,11 @@ class UsdAssetConverter
     using Types = idtxflow::types::TargetEngineTypes<TargetEngine>;
     using TypeConverter = UsdTypeConverter<TargetEngine>;
 
-    // Use the openUSD asset resolver to resolve a given asset path. This is a helper that allows us to
-    // construct unresolved asset path's at runtime and get them properly resolved in the context of a
-    // given stage.
-    static pxr::ArResolvedPath ResolvePath(const pxr::SdfAssetPath& assetPath, const pxr::UsdStageWeakPtr& stage)
+    /// Use the openUSD asset resolver to resolve a given asset path. This is a helper that allows us to
+    /// construct unresolved asset path's at runtime and get them properly resolved in the context of a
+    /// given stage. An explicit source anchor retains the asset directory of an anonymous conversion view.
+    static pxr::ArResolvedPath ResolvePath(const pxr::SdfAssetPath& assetPath, const pxr::UsdStageWeakPtr& stage,
+                                           const pxr::SdfLayerHandle& source_anchor = {})
     {
         pxr::ArResolver& resolver = pxr::ArGetResolver();
         // Bind the stage’s path resolver context so relative/package paths resolve correctly
@@ -42,10 +43,12 @@ class UsdAssetConverter
 
         // Try resolved path first, fall back to authored asset path
         std::string resolved = assetPath.GetResolvedPath();
+        pxr::SdfLayerHandle anchor = source_anchor;
+        if (!anchor && stage) anchor = stage->GetRootLayer();
         std::string identifier =
-            !resolved.empty()
-                ? resolved
-                : resolver.CreateIdentifier(assetPath.GetAssetPath(), stage->GetRootLayer()->GetResolvedPath());
+            !resolved.empty() ? resolved
+                              : resolver.CreateIdentifier(assetPath.GetAssetPath(),
+                                                          anchor ? anchor->GetResolvedPath() : pxr::ArResolvedPath());
         if (identifier.empty())
         {
             return pxr::ArResolvedPath();
@@ -64,19 +67,23 @@ class UsdAssetConverter
         return resolvedPath;
     }
 
+    /// Open an asset with the stage's resolver context and an optional original source-layer anchor.
     static std::shared_ptr<pxr::ArAsset> LoadAssetWithResolver(const pxr::SdfAssetPath& assetPath,
-                                                               const pxr::UsdStageWeakPtr& stage)
+                                                               const pxr::UsdStageWeakPtr& stage,
+                                                               const pxr::SdfLayerHandle& source_anchor = {})
     {
-        pxr::ArResolvedPath resolvedPath = ResolvePath(assetPath, stage);
+        pxr::ArResolvedPath resolvedPath = ResolvePath(assetPath, stage, source_anchor);
 
         // Open the asset with the resolver. This handles files within .usdz packages transparently.
         pxr::ArResolver& resolver = pxr::ArGetResolver();
         return resolver.OpenAsset(resolvedPath);
     }
 
+    /// Load and convert texture bytes, retaining the optional source anchor through fallback resolution.
     static std::optional<typename Types::Texture> LoadTextureWithResolver(
         const pxr::SdfAssetPath& assetPath, const pxr::UsdStageWeakPtr& stage, const TexturePurpose purpose,
-        idtxflow::cache::UsdResourceCache<TargetEngine>* resourceCache = nullptr)
+        idtxflow::cache::UsdResourceCache<TargetEngine>* resourceCache = nullptr,
+        const pxr::SdfLayerHandle& source_anchor = {})
     {
         // first check if we have already cached the texture for this asset file
         if (resourceCache)
@@ -88,7 +95,7 @@ class UsdAssetConverter
             }
         }
 
-        std::shared_ptr<pxr::ArAsset> asset = LoadAssetWithResolver(assetPath, stage);
+        std::shared_ptr<pxr::ArAsset> asset = LoadAssetWithResolver(assetPath, stage, source_anchor);
         if (!asset)
         {
             // asset references stored in openUSD properties may contain an addition "../" at the beginning that
@@ -101,9 +108,9 @@ class UsdAssetConverter
                 // remove the first "../" and try again
                 std::string checkPath = assetPath.GetAuthoredPath().substr(3);
                 //_debug(vformat("Try to load image from: %s", check_path.c_str()));
-                pxr::ArResolvedPath rp = ResolvePath(pxr::SdfAssetPath(checkPath), stage);
+                pxr::ArResolvedPath rp = ResolvePath(pxr::SdfAssetPath(checkPath), stage, source_anchor);
                 pxr::SdfAssetPath resolvedPath(checkPath, rp.GetPathString());
-                asset = LoadAssetWithResolver(resolvedPath, stage);
+                asset = LoadAssetWithResolver(resolvedPath, stage, source_anchor);
                 if (!asset)
                 {
                     return {};

@@ -38,8 +38,8 @@ Current current(UsdStageNode3D& carrier, const pxr::UsdStageRefPtr& loaded)
         auto* owner = godot::Object::cast_to<UsdStageNode3D>(parent);
         if (!owner) continue;
         const auto stage = owner->get_stage();
-        if (!stage ||
-            godot::String(stage->GetRootLayer()->GetIdentifier().c_str()) != godot::String(result.data.get("root", "")))
+        if (!stage || godot::String(owner->get_source_layer()->GetIdentifier().c_str()) !=
+                          godot::String(result.data.get("root", "")))
             return result;
         // Resolve current ownership on every call. Serialized overlays can survive a PackedScene reload,
         // so a runtime ObjectID must not be persisted as their identity.
@@ -52,6 +52,12 @@ Current current(UsdStageNode3D& carrier, const pxr::UsdStageRefPtr& loaded)
     result.holder = pxr::SdfPath(godot::String(result.data["holder"]).utf8().get_data());
     const godot::String target = result.data.get("target", "");
     if (!target.is_empty()) result.target = pxr::SdfPath(target.utf8().get_data());
+    if (result.target.IsEmpty() && carrier.has_meta("USD_PAYLOAD_SELECTION"))
+    {
+        const godot::Dictionary selection = carrier.get_meta("USD_PAYLOAD_SELECTION");
+        const godot::String resolved = selection.get("override_target", "");
+        if (!resolved.is_empty()) result.target = pxr::SdfPath(resolved.utf8().get_data());
+    }
     if (result.target.IsEmpty() && loaded && loaded->GetDefaultPrim())
         result.target = loaded->GetDefaultPrim().GetPath();
     return result;
@@ -104,10 +110,10 @@ void serialize(UsdStageNode3D& carrier, const Current& state,
     carrier.set_meta("USD_OVERRIDE_LAYER", updated.c_str());
 }
 } // namespace
-void initialize_attributes(UsdStageNode3D& carrier, const pxr::UsdPrim& holder)
+void initialize_attributes(UsdStageNode3D& carrier, const pxr::UsdPrim& holder, const pxr::SdfLayerHandle& source_layer)
 {
     godot::Dictionary data;
-    data["root"] = holder.GetStage()->GetRootLayer()->GetIdentifier().c_str();
+    data["root"] = (source_layer ? source_layer : holder.GetStage()->GetRootLayer())->GetIdentifier().c_str();
     data["holder"] = holder.GetPath().GetString().c_str();
     data["uri"] = carrier.get_stage_uri();
     // Match the converter's strongest payload arc, including composition through references.

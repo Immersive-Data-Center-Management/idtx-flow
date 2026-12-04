@@ -103,8 +103,8 @@ display-only placement (metres-per-unit scale + up-axis rotation), so moving it 
 a Godot-only gesture and is **not** authored by default:
 `StageEditController` skips a prim for which `bridge->is_stage_root(prim_path)` is
 true, unless the node sets `author_placement_root` (an Inspector bool, default
-off). `is_stage_root` resolves from `defaultPrim`, so it survives the `.scn` cache
-reload.
+off). `is_stage_root` uses the selected root for nested payloads and `defaultPrim`
+for ordinary stages, including after cache reload.
 
 This skip is a **transform-authoring policy**, scoped to transform edits - it is
 not a universal "the root is untouchable" rule.
@@ -143,7 +143,7 @@ prim regardless of the typed-schema check.
 `PayloadPlacement` separates the carrier's editable placement from the converted
 asset root so placement is applied once. It keeps the containing stage's axis/unit
 conversion out of authored USD transforms. This supports **one nonanimated built-in Xform
-root matching the source stage's Xform defaultPrim**, with any number of descendants,
+root matching the selected source prim (explicit target or defaultPrim)**, with any number of descendants,
 for initial loading and later creation in local or live stages. See
 [Behavior, limitations & gaps](usage.md#behavior-limitations--gaps) for other
 asset-root representations and nested-descendant synchronization.

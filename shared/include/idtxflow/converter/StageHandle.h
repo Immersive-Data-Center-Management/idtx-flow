@@ -6,6 +6,7 @@
 #pragma once
 
 #include <pxr/usd/usd/stage.h>
+#include "UsdPayloadView.h"
 
 #include <idtxflow/exec/ExecBridgeManager.h>
 
@@ -23,11 +24,13 @@ class StageHandle
 {
   public:
     StageHandle() = delete;
-    explicit StageHandle(pxr::UsdStageRefPtr stage)
-        : stage_(std::move(stage))
+    explicit StageHandle(pxr::UsdStageRefPtr stage, StageSourceContext source = {})
+        : stage_(std::move(stage)),
+          source_(std::move(source))
     {
         if (stage_)
         {
+            if (!source_.source_root_layer) source_.source_root_layer = stage_->GetRootLayer();
             auto bridge = exec::ExecBridgeManager::Instance().GetExecBridgeForStage(stage_);
             if (bridge && bridge->GetValueKeyCount() > 0)
             {
@@ -56,7 +59,14 @@ class StageHandle
         return stage_;
     }
 
+    /// Original source identity and the optional selected conversion root.
+    const StageSourceContext& Source() const
+    {
+        return source_;
+    }
+
   private:
     pxr::UsdStageRefPtr stage_;
+    StageSourceContext source_;
 };
 } // namespace idtxflow::converter

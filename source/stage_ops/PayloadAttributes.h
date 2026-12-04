@@ -17,7 +17,8 @@ class UsdStageNode3D;
 namespace idtxflow::collab::payload
 {
 /// Capture the exact holder/source mapping while the converter still has its composed prim.
-void initialize_attributes(UsdStageNode3D& carrier, const pxr::UsdPrim& holder);
+void initialize_attributes(UsdStageNode3D& carrier, const pxr::UsdPrim& holder,
+                           const pxr::SdfLayerHandle& source_layer = {});
 /// Mirror received holder defaults into the saved overlay and a currently loaded nested stage.
 /// Resolves owning node identity on each call; no collaboration requests are issued.
 void update_attributes(UsdStageNode3D& carrier, const std::set<std::string>& names);

@@ -541,7 +541,9 @@ void StageBridge::author_attributes(const net::model::PrimEdit& edit)
     std::vector<stage_ops::PreparedAttribute> prepared;
     std::string error;
     const pxr::SdfPath path(edit.prim_path);
-    if (!stage_ops::prepare_attributes(stage_, layer, path, edit.attributes, prepared, error))
+    if (!stage_ops::prepare_attributes(stage_, layer, path, edit.attributes, prepared, error, {},
+                                       stage_node_ ? pxr::SdfLayerHandle(stage_node_->get_source_layer())
+                                                   : stage_->GetRootLayer()))
     {
         IDTX_LOG(IDTX_WARN, "Ignored attribute batch for '{}': {}", edit.prim_path, error);
         return;
@@ -624,8 +626,10 @@ void StageBridge::author_create(const net::model::PrimEdit& edit)
     // Reject an unusable asset anchor before a partial holder can enter composition.
     // Anonymous session layers have no asset directory; wire-relative arcs belong to the owning root.
     const std::string arc_asset =
-        edit.has_ref ? idtxflow::resolver::AnchorAssetFilePath(asset_target.asset_identifier, stage_->GetRootLayer(),
-                                                               stage_->GetPathResolverContext())
+        edit.has_ref ? idtxflow::resolver::AnchorAssetFilePath(
+                           asset_target.asset_identifier,
+                           stage_node_ ? pxr::SdfLayerHandle(stage_node_->get_source_layer()) : stage_->GetRootLayer(),
+                           stage_->GetPathResolverContext())
                      : std::string();
     if (edit.has_ref && arc_asset.empty())
     {
@@ -678,7 +682,9 @@ void StageBridge::author_create(const net::model::PrimEdit& edit)
     }
     std::vector<stage_ops::PreparedAttribute> prepared;
     std::string error;
-    if (!stage_ops::prepare_attributes(stage_, target_layer, path, attributes, prepared, error, edit.prim_type))
+    if (!stage_ops::prepare_attributes(stage_, target_layer, path, attributes, prepared, error, edit.prim_type,
+                                       stage_node_ ? pxr::SdfLayerHandle(stage_node_->get_source_layer())
+                                                   : stage_->GetRootLayer()))
     {
         IDTX_LOG(IDTX_WARN, "Ignored Create attributes for '{}': {}", edit.prim_path, error);
         return;
@@ -881,6 +887,9 @@ bool StageBridge::author_to_usd(const std::string& prim_path, const Transform3D&
 bool StageBridge::is_stage_root(const std::string& prim_path) const
 {
     if (!stage_) return false;
+    // A selected payload subtree can start below the source file's default prim.
+    const pxr::SdfPath selected = stage_node_ ? stage_node_->get_conversion_root() : pxr::SdfPath();
+    if (!selected.IsEmpty()) return selected.GetString() == prim_path;
     const pxr::UsdPrim def = stage_->GetDefaultPrim();
     if (!def) return false;
     return def.GetPath().GetString() == prim_path;
