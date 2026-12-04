@@ -276,11 +276,13 @@ struct StageActivityController::State
     struct Pass
     {
         State& state;
+        const std::shared_ptr<Lifetime> guard;
         bool owns = false;
         PrimNodeIndex index;
         Containers containers;
         explicit Pass(State& s)
-            : state(s)
+            : state(s),
+              guard(s.lifetime)
         {
             auto* owner = owner_of(state.lifetime);
             if (!owner || state.pass_index) return; // an enclosing pass provides them
@@ -292,7 +294,8 @@ struct StageActivityController::State
         }
         ~Pass()
         {
-            if (!owns) return;
+            // Activity callbacks can destroy State before this pass leaves scope.
+            if (!owns || !guard->alive) return;
             state.pass_index = nullptr;
             state.pass_containers = nullptr;
         }
