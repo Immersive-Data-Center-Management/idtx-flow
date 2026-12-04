@@ -435,6 +435,7 @@ inline godot::Node3D* UsdStageConverter<types::TargetEngineGodot>::ConvertCollis
     godot::Ref<godot::ArrayMesh> mesh;
     mesh.instantiate();
 
+    // generate godot mesh from authored mesh data
     for (size_t MeshSection = 0; MeshSection < mesh_descriptions.size(); ++MeshSection)
     {
         godot::Array mesh_arrays;
@@ -468,6 +469,7 @@ inline godot::Node3D* UsdStageConverter<types::TargetEngineGodot>::ConvertCollis
     godot::Vector3 main_axis = TypeConverter::toVector3(axis);
     collisionNode->set_axis(main_axis);
 
+    // set mesh to generated mesh
     collisionNode->set_mesh(mesh);
 
     return collisionNode;
@@ -935,12 +937,14 @@ inline godot::Node3D* UsdStageConverter<types::TargetEngineGodot>::ConvertPrimPo
                 godot::Node3D* converted_node;
                 pxr::VtTokenArray interaction_types = pxr::VtArray{pxr::IDTXTokens->Collide};
 
+                // if the prim is a custom defined Mesh instead of a basic shape, the defined mesh is used to create a
+                // convex hull collision shape for the prim
                 if (shape == pxr::UsdGeomTokens->Mesh)
                 {
                     const pxr::UsdGeomMesh usd_mesh = pxr::UsdGeomMesh(usd_prim);
                     UsdMeshConverter<types::TargetEngineGodot> meshConverter;
                     std::vector<MeshDescription<UsdMeshConverter<types::TargetEngineGodot>::MeshDataType>>
-                        mesh_descriptions = meshConverter.Convert(usd_mesh);
+                        mesh_descriptions = meshConverter.ConvertMeshOnly(usd_mesh);
                     converted_node = ConvertCollisionMesh(godot::Transform3D(), interaction_types, pxr::GfVec3f(0),
                                                           mesh_descriptions);
                 }

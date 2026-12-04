@@ -764,7 +764,7 @@ class UsdStageConverter
             {
                 pxr::UsdGeomMesh usdMesh(usdPrim);
                 std::vector<MeshDescription<typename UsdMeshConverter<TargetEngine>::MeshDataType>> meshDescriptions =
-                    meshConverter.Convert(usdMesh);
+                    meshConverter.ConvertMeshOnly(usdMesh);
 
                 return ConvertCollisionMesh(TypeConverter::toTransform(matrix, axis), types, main_axis,
                                             meshDescriptions);
@@ -1054,7 +1054,7 @@ class UsdStageConverter
                                                       const double size);
 
     /**
-     * Convert a collision prim mesh to a static collider
+     * Convert a collision prim mesh to a static collider.
      * @param transform The transform of the collider mesh
      * @param types The type of the collider (static, interaction, etc.)
      * @param axis The authored main axis

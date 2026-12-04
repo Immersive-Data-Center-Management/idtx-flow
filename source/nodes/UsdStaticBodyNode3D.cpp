@@ -167,6 +167,9 @@ Ref<Shape3D> UsdStaticBodyNode3D::create_collision_shape(const ShapeType& shape)
         return world_boundary_shape;
     }
 
+    // if the collision shape is "Mesh" and `mesh_` is set then a convex shape is created based on
+    // the provided mesh, which is used as the physics collider
+    // currently only supports convex collision shapes
     case SHAPE_MESH: {
         Ref<ConvexPolygonShape3D> convex_polygon_shape;
         if (mesh_.is_valid())
