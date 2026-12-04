@@ -301,6 +301,9 @@ class UsdStageNode3D : public godot::Node3D, public IUsdNode3D
      */
     void _configure_nodes_recursive(godot::Node3D* node, bool register_compute = false);
 
+    /** Initialize payload placement, then rebuild the containing-stage index and confirm accepted display state. */
+    void _finalize_payload_placement(const std::vector<godot::Node3D*>& roots);
+
     /** Assign scene ownership to attached nodes belonging to this stage, stopping at nested stages. */
     void _set_scene_owner_recursive(godot::Node3D* node);
 

@@ -227,8 +227,7 @@ void UsdStageNode3D::convert_prim_subtree(const String& prim_path)
     idtxflow::collab::payload::PresentationScope scope;
     attach_converted_subtree(roots, parent_node ? static_cast<Node*>(parent_node) : static_cast<Node*>(this));
     if (ObjectDB::get_instance(identity) != this) return;
-    if (!selected_root.IsEmpty() && requested == selected_root)
-        idtxflow::collab::payload::finalize_payload_placement(*this, roots);
+    if (!selected_root.IsEmpty() && requested == selected_root) _finalize_payload_placement(roots);
 }
 
 void UsdStageNode3D::_enter_tree()
@@ -551,7 +550,7 @@ void UsdStageNode3D::_convert_stage()
         // authoring bridge index.
         attach_converted_subtree(conversion_result.ConvertedEntities, this);
         if (ObjectDB::get_instance(identity) != this) return;
-        idtxflow::collab::payload::finalize_payload_placement(*this, conversion_result.ConvertedEntities);
+        _finalize_payload_placement(conversion_result.ConvertedEntities);
     }
     if (ObjectDB::get_instance(identity) != this) return;
 
@@ -629,7 +628,7 @@ void UsdStageNode3D::_load_converted_stage()
         }
         // release the instantiated packed scene, all supported children have been transferred to the actual scene tree
         cached_root->queue_free();
-        idtxflow::collab::payload::finalize_payload_placement(*this, restored_roots);
+        _finalize_payload_placement(restored_roots);
     }
     if (ObjectDB::get_instance(identity) != this) return;
 
@@ -652,6 +651,27 @@ void UsdStageNode3D::_load_converted_stage()
     }
 
     finish_load(generation, true);
+}
+
+void UsdStageNode3D::_finalize_payload_placement(const std::vector<Node3D*>& roots)
+{
+    const uint64_t identity = get_instance_id();
+    uint64_t owner_id = 0;
+    for (Node* parent = get_parent(); parent; parent = parent->get_parent())
+        if (auto* owner = Object::cast_to<UsdStageNode3D>(parent))
+        {
+            owner_id = owner->get_instance_id();
+            break;
+        }
+
+    if (!idtxflow::collab::payload::finalize_payload_placement(*this, roots)) return;
+
+    // Presentation callbacks may retire the containing stage before its index is rebuilt.
+    auto* owner = owner_id ? Object::cast_to<UsdStageNode3D>(ObjectDB::get_instance(owner_id)) : nullptr;
+    if (!owner || ObjectDB::get_instance(identity) != this) return;
+    if (auto* bridge = owner->get_or_create_bridge()) bridge->build_index();
+    if (ObjectDB::get_instance(owner_id) == owner && ObjectDB::get_instance(identity) == this)
+        owner->get_activity_controller().confirm_node(this, true);
 }
 
 void UsdStageNode3D::_configure_nodes_recursive(godot::Node3D* node, bool register_compute)

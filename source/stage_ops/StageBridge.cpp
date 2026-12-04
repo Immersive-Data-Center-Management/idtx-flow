@@ -26,9 +26,6 @@
 #include <pxr/usd/usd/primDefinition.h>
 #include <pxr/usd/usd/editContext.h>
 #include <pxr/usd/usdGeom/xformable.h>
-#include <pxr/usd/usdGeom/cone.h>
-#include <pxr/usd/usdGeom/cylinder.h>
-#include <pxr/usd/usdGeom/capsule.h>
 #include <pxr/usd/usdGeom/tokens.h>
 #include <pxr/usd/usdGeom/metrics.h>
 
@@ -38,11 +35,13 @@
 #include <idtxflow_godot/nodes/UsdStageNode3D.h>
 
 #include "TransformCodec.h"
+#include "converter/BuiltinGeometryPresentation.h"
 #include "PayloadPlacement.h"
 #include "PayloadAttributes.h"
 #include "StageActivityController.h"
 #include "StageAttributeController.h"
 
+namespace gbuiltin = idtxflow::converter::builtin;
 namespace gxform = idtxflow::collab::xform;
 namespace gpayload = idtxflow::collab::payload;
 
@@ -470,6 +469,12 @@ void StageBridge::author_transform(const net::model::PrimEdit& edit, bool extern
     Node3D* representation = stage_node_ ? stage_node_->find_prim_node(String(edit.prim_path.c_str())) : nullptr;
     auto* carrier = Object::cast_to<UsdStageNode3D>(representation);
     const bool payload_carrier = carrier && gpayload::is_builtin_payload_carrier(*carrier);
+    if (payload_carrier && !external && gpayload::placement_status(*carrier) != gpayload::PlacementStatus::Editable)
+    {
+        if (gpayload::placement_status(*carrier) == gpayload::PlacementStatus::Unsupported)
+            stage_node_->get_activity_controller().reject_node(carrier);
+        return;
+    }
     if (!external)
     {
         // Payload carriers first remove their separate raw/display placement mapping.
@@ -482,7 +487,7 @@ void StageBridge::author_transform(const net::model::PrimEdit& edit, bool extern
             // Strip the load-time spine-axis presentation rotation from marked built-in
             // Cone/Cylinder/Capsule visuals so USD stores the raw orientation. Unmarked
             // representations receive no built-in spine-axis adjustment.
-            raw.basis = gxform::strip_spine_axis(raw.basis, spine_axis_for(edit.prim_path, representation));
+            raw.basis = gbuiltin::strip_spine_axis(raw.basis, spine_axis_for(edit.prim_path, representation));
         }
     }
     Transform3D observed_payload;
@@ -497,7 +502,8 @@ void StageBridge::author_transform(const net::model::PrimEdit& edit, bool extern
         carrier = Object::cast_to<UsdStageNode3D>(stage_node_->find_prim_node(String(edit.prim_path.c_str())));
         if (carrier && gpayload::is_builtin_payload_carrier(*carrier))
         {
-            if (external)
+            // Retain authoritative USD even when this representation cannot display placement edits.
+            if (external && gpayload::placement_status(*carrier) != gpayload::PlacementStatus::Unsupported)
                 gpayload::update_payload_placement(*carrier, raw);
             else
                 gpayload::record_payload_placement(*carrier, raw);
@@ -580,7 +586,7 @@ void StageBridge::refresh_attributes(const std::string& path, const std::set<std
     if (!state->alive) return;
     node = Object::cast_to<Node3D>(ObjectDB::get_instance(id));
     if (!node) return;
-    if (names.count("axis") && spine_axis_for(path, node) != gxform::SpineAxis::None)
+    if (names.count("axis") && spine_axis_for(path, node) != gbuiltin::SpineAxis::None)
     {
         Transform3D display;
         if (read_display_transform(path, node, display))
@@ -830,7 +836,9 @@ bool StageBridge::author_to_usd(const std::string& prim_path, const Transform3D&
     pxr::UsdEditContext edit_ctx(stage, target_layer);
 
     bool reset_stack = false;
-    std::vector<pxr::UsdGeomXformOp> ops = xformable.GetOrderedXformOps(&reset_stack);
+    // Payload edits replace the complete composed placement, including operations supplied by the source.
+    std::vector<pxr::UsdGeomXformOp> ops =
+        payload_carrier ? std::vector<pxr::UsdGeomXformOp>() : xformable.GetOrderedXformOps(&reset_stack);
 
     // author_transform has removed local display presentation, or supplied an
     // authoritative raw USD value. Matrix packing does not change stage units/axes.
@@ -906,7 +914,15 @@ bool StageBridge::read_prim_transform(const std::string& prim_path, Transform3D&
     // the holder's placement can be reported. GetLocalTransformation works
     // regardless of the typed-schema check. Without an order or xformable schema,
     // a marked payload carrier may supply its stored raw placement.
-    if (!xformable && !prim.HasAttribute(pxr::UsdGeomTokens->xformOpOrder))
+    pxr::GfMatrix4d holder_transform(1.0);
+    bool holder_reset = false;
+    const bool unloaded_payload = prim.HasPayload() && !prim.IsLoaded();
+    if (unloaded_payload && converter::ReadPayloadHolderTransform(prim, &holder_transform, &holder_reset))
+    {
+        out = gfmatrix_to_transform(holder_transform);
+        return true;
+    }
+    if (unloaded_payload || (!xformable && !prim.HasAttribute(pxr::UsdGeomTokens->xformOpOrder)))
     {
         const auto* carrier =
             stage_node_ ? Object::cast_to<UsdStageNode3D>(stage_node_->find_prim_node(String(prim_path.c_str())))
@@ -937,7 +953,14 @@ bool StageBridge::read_display_transform(const std::string& prim_path, Transform
 
 bool StageBridge::read_display_transform(const std::string& prim_path, Node3D* node, Transform3D& out) const
 {
-    if (!stage_node_ || !stage_ || !node || !read_prim_transform(prim_path, out)) return false;
+    if (!stage_node_ || !stage_ || !node) return false;
+    if (auto* carrier = Object::cast_to<UsdStageNode3D>(node);
+        carrier && gpayload::placement_status(*carrier) == gpayload::PlacementStatus::Unsupported)
+    {
+        out = gpayload::state(carrier)["display"];
+        return true;
+    }
+    if (!read_prim_transform(prim_path, out)) return false;
     if (auto* carrier = Object::cast_to<UsdStageNode3D>(node);
         carrier && gpayload::is_builtin_payload_carrier(*carrier))
     {
@@ -949,10 +972,11 @@ bool StageBridge::read_display_transform(const std::string& prim_path, Node3D* n
     const Dictionary placement = gpayload::state(stage_node_);
     if (bool(placement.get("ready", false)) && String(placement.get("root_path", "")) == String(prim_path.c_str()))
     {
-        out = Transform3D(static_cast<Basis>(placement["presentation"]), Vector3());
+        out = Transform3D(gbuiltin::apply_spine_axis(Basis(), spine_axis_for(prim_path, node)), Vector3());
         return true;
     }
-    out.basis = gxform::apply_spine_axis(out.basis, spine_axis_for(prim_path, node));
+    // Re-apply the load-time spine-axis rotation so the live node matches the imported prim.
+    out.basis = gbuiltin::apply_spine_axis(out.basis, spine_axis_for(prim_path, node));
     if (node->get_parent() != stage_node_) return true;
 
     if (!stage_node_->has_meta("USD_PARENT_UP") && !stage_node_->has_meta("USD_PARENT_MPU"))
@@ -964,50 +988,14 @@ bool StageBridge::read_display_transform(const std::string& prim_path, Node3D* n
     return true;
 }
 
-xform::SpineAxis StageBridge::spine_axis_for(const std::string& prim_path) const
+converter::builtin::SpineAxis StageBridge::spine_axis_for(const std::string& prim_path, const Node3D* node) const
 {
-    // Built-in Cone, Cylinder and Capsule visuals are imported via toTransform(matrix, axis),
-    // with a baked spine-axis presentation rotation. Keep this in sync with
-    // StageConverter's Cone/Cylinder/Capsule branches and UsdGodotTypeConverter::toTransform.
-    //
-    // Why the bake exists: USD's Cone/Cylinder/Capsule store their axis direction in
-    // an `axis` attribute (x/y/z) with no matrix rotation, but Godot's CylinderMesh
-    // and CapsuleMesh have a fixed Y spine, so the loader rotates the node basis to
-    // compensate. This strip/re-apply is the exact inverse of that, so the two MUST
-    // be enabled as a matched pair, gated on the same marked visual representations.
-    // Plane uses resource orientation and does not carry this node-axis presentation.
-    //
-    // Schema identity also covers colliders, payload carriers and custom representations.
-    // Only a marked built-in visual permits inversion of a node-axis rotation.
-    if (!stage_ || !stage_node_) return xform::SpineAxis::None;
-    return spine_axis_for(prim_path, stage_node_->find_prim_node(String(prim_path.c_str())));
-}
-
-xform::SpineAxis StageBridge::spine_axis_for(const std::string& prim_path, const Node3D* node) const
-{
-    if (!stage_ || !stage_node_ || !node) return xform::SpineAxis::None;
-    const Variant presentation = node->get_meta(IUsdNode3D::BUILTIN_SPINE_AXIS_META, false);
-    if (presentation.get_type() != Variant::BOOL || !static_cast<bool>(presentation)) return xform::SpineAxis::None;
-
-    pxr::UsdPrim prim = stage_->GetPrimAtPath(pxr::SdfPath(prim_path));
-    if (!prim) return xform::SpineAxis::None;
-
-    pxr::TfToken axis;
-    if (prim.IsA<pxr::UsdGeomCone>())
-        pxr::UsdGeomCone(prim).GetAxisAttr().Get(&axis);
-    else if (prim.IsA<pxr::UsdGeomCylinder>())
-        pxr::UsdGeomCylinder(prim).GetAxisAttr().Get(&axis);
-    else if (prim.IsA<pxr::UsdGeomCapsule>())
-        pxr::UsdGeomCapsule(prim).GetAxisAttr().Get(&axis);
-    else
-        return xform::SpineAxis::None;
-
-    if (axis == pxr::UsdGeomTokens->x) return xform::SpineAxis::X;
-    if (axis == pxr::UsdGeomTokens->z) return xform::SpineAxis::Z;
-    if (axis == pxr::UsdGeomTokens->y) return xform::SpineAxis::Y;
-    // GetAxisAttr().Get() returns the schema fallback (Z) when unauthored.
-    // Invalid authored axis tokens cannot establish a supported presentation convention.
-    return xform::SpineAxis::None;
+    // Built-in Cone, Cylinder and Capsule visuals carry a baked spine-axis
+    // presentation rotation. Strip/re-apply must remain a matched pair,
+    // gated on the same marked visual representations.
+    // BuiltinGeometryPresentation supplies the shared lookup and correction.
+    if (!stage_) return converter::builtin::SpineAxis::None;
+    return gbuiltin::spine_axis_for(stage_->GetPrimAtPath(pxr::SdfPath(prim_path)), node);
 }
 
 } // namespace collab

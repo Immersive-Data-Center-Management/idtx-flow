@@ -376,9 +376,12 @@ class UsdStageConverter
             class pxr::GfMatrix4d transform;
             if (pxr::UsdGeomXformable(usdPrim) || usdPrim.HasAttribute(pxr::UsdGeomTokens->xformOpOrder))
             {
-                pxr::UsdGeomXformable xformable(usdPrim);
                 bool resets;
-                if (!xformable.GetLocalTransformation(&transform, &resets)) transform.SetIdentity();
+                // xformOpOrder may include operations defined in the payload asset whose values
+                // are unavailable while it is unloaded here. Use identity instead of a partial
+                // transform; the selected payload view composes source values with the holder's
+                // overrides to resolve the complete placement.
+                if (!ReadPayloadHolderTransform(usdPrim, &transform, &resets)) transform.SetIdentity();
             }
             else
             {

@@ -57,33 +57,6 @@ godot::Transform3D to_transform(bool is_matrix, const net::model::Mat4& matrix,
 /// PrimEdit::is_matrix.
 godot::Transform3D prim_edit_to_transform(const net::model::PrimEdit& e);
 
-/// The spine axis a USD Cone/Cylinder/Capsule "grows" along. Mirrors the load-time
-/// bake in UsdGodotTypeConverter::toTransform: the converter post-rotates the
-/// Godot basis so the mesh's local +Y points along the authored USD axis, because these Godot primitive
-/// meshes are Y-spined while USD's default is Z but authored prims may
-/// pick X or Y. This enum lets the collaboration path invert that same bake.
-/// Collaboration applies this correction only to marked built-in visuals.
-/// None denotes no built-in spine-axis correction.
-enum class SpineAxis
-{
-    None,
-    X,
-    Y,
-    Z
-};
-
-/// Re-apply the load-time spine-axis rotation to a Godot basis (the presentation
-/// rotation UsdGodotTypeConverter::toTransform bakes in). Identity for Y/None.
-/// Used on inbound: the wire/USD basis is raw (unrotated), and the live
-/// Godot node must carry the presentation rotation to match the imported prim.
-godot::Basis apply_spine_axis(const godot::Basis& basis, SpineAxis axis);
-
-/// Strip the load-time spine-axis rotation from a Godot basis (inverse of
-/// apply_spine_axis). Identity for Y/None. Used on outbound / before authoring
-/// to USD: the Godot node basis carries the presentation rotation, which must
-/// be removed so USD stores the raw (unrotated) orientation.
-godot::Basis strip_spine_axis(const godot::Basis& basis, SpineAxis axis);
-
 } // namespace xform
 } // namespace collab
 } // namespace idtxflow
