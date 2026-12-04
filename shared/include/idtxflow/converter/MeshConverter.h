@@ -59,31 +59,7 @@ class UsdMeshConverter
      */
     std::vector<MeshDescription<MeshDataType>> Convert(const pxr::UsdGeomMesh& usdMesh)
     {
-        if (!usdMesh.GetPointsAttr().Get(&points)) return {}; // a mesh w/o points does not make any sense
-        if (!usdMesh.GetFaceVertexCountsAttr().Get(&facePointCounts))
-            return {}; // a mesh w/o faces does not make any sense
-        if (!usdMesh.GetFaceVertexIndicesAttr().Get(&facePointIndices))
-            return {}; // a mesh w/o face-vertex-index assignment does not make any sense
-
-        // calculate the offsets into the facePointIndices list from the facePointCounts list
-        // TODO: we might be able to skip this, if we can add some custom metadata to the mesh
-        // if it has been pre-optimized to always contain faces with the same amount of points
-        int offset = 0;
-        facePointOffsets.reserve(facePointCounts.size());
-        for (int& faceCount: facePointCounts)
-        {
-            facePointOffsets.push_back(offset);
-            offset += faceCount;
-        }
-
-        if (!usdMesh.GetOrientationAttr().Get(&orientation))
-            orientation = pxr::UsdGeomTokens->leftHanded; // default the face orientation to leftHanded
-
-        usdMesh.GetDisplayColorAttr().Get(&colors);
-        colorInterpolation = usdMesh.GetDisplayColorPrimvar().GetInterpolation();
-
-        usdMesh.GetNormalsAttr().Get(&normals);
-        normalInterpolation = usdMesh.GetNormalsInterpolation();
+        if (!ExtractMeshAttributes(usdMesh)) return {};
 
         // extracting the texture coordinates (UV-Map) for a mesh from USD could be a bit tricky.
         // the texture coordinate list is authored as PrimVar to the mesh. However, even though the
@@ -186,6 +162,27 @@ class UsdMeshConverter
         return engineMesh;
     }
 
+    /**
+     * Fast pass conversion of a UsdGeomMesh prim into the data structures required by the
+     * respective target engine, the usd data should be converted into.
+     *
+     * This conversion skips material and subsets, primarily intended for simple collision mesh conversion.
+     *
+     * @param usdMesh The reference to the usd prim.
+     * @return Array of self-contained mesh data container
+     */
+    std::vector<MeshDescription<MeshDataType>> ConvertMeshOnly(const pxr::UsdGeomMesh& usdMesh)
+    {
+        if (!ExtractMeshAttributes(usdMesh)) return {};
+
+        std::vector<MeshDescription<MeshDataType>> engineMesh;
+        MeshDescription<MeshDataType> meshData;
+        meshData.meshData = BuildMesh(pxr::VtArray<int>{});
+        engineMesh.push_back(meshData);
+
+        return engineMesh;
+    }
+
     std::vector<MeshDescription<MeshDataType>> ConvertSkinnedMesh(
         const pxr::UsdSkelSkinningQuery& skinningQuery, const pxr::UsdSkelSkeletonQuery& skelQuery,
         const std::map<std::string, int32_t>& boneNameToIndexMap)
@@ -255,6 +252,37 @@ class UsdMeshConverter
     }
 
   protected:
+    bool ExtractMeshAttributes(const pxr::UsdGeomMesh& usdMesh)
+    {
+        if (!usdMesh.GetPointsAttr().Get(&points)) return false; // a mesh w/o points does not make any sense
+        if (!usdMesh.GetFaceVertexCountsAttr().Get(&facePointCounts))
+            return false; // a mesh w/o faces does not make any sense
+        if (!usdMesh.GetFaceVertexIndicesAttr().Get(&facePointIndices))
+            return false; // a mesh w/o face-vertex-index assignment does not make any sense
+
+        // calculate the offsets into the facePointIndices list from the facePointCounts list
+        // TODO: we might be able to skip this, if we can add some custom metadata to the mesh
+        // if it has been pre-optimized to always contain faces with the same amount of points
+        int offset = 0;
+        facePointOffsets.reserve(facePointCounts.size());
+        for (int& faceCount: facePointCounts)
+        {
+            facePointOffsets.push_back(offset);
+            offset += faceCount;
+        }
+
+        if (!usdMesh.GetOrientationAttr().Get(&orientation))
+            orientation = pxr::UsdGeomTokens->leftHanded; // default the face orientation to leftHanded
+
+        usdMesh.GetDisplayColorAttr().Get(&colors);
+        colorInterpolation = usdMesh.GetDisplayColorPrimvar().GetInterpolation();
+
+        usdMesh.GetNormalsAttr().Get(&normals);
+        normalInterpolation = usdMesh.GetNormalsInterpolation();
+
+        return true;
+    }
+
     // build the target engines mesh data. If the usdMesh has been split into subsets, the faceFilter provides the
     // faces of the subset that shall be considered for mesh creation.
     MeshDataType BuildMesh(const pxr::VtArray<int>& faceFilter)
