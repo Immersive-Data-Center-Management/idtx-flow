@@ -179,22 +179,6 @@ class UsdStageNode3D : public godot::Node3D, public IUsdNode3D
     }
 
     /**
-     * Whether moving the stage's placement root (its defaultPrim, e.g. "/World")
-     * is authored into USD. Off by default: the root carries display-only
-     * placement, so its move is not persisted (children are unaffected). On:
-     * the root's transform is authored too.
-     * @param enabled true to author the placement root's transform
-     */
-    void set_author_placement_root(bool enabled)
-    {
-        author_placement_root_ = enabled;
-    }
-    bool get_author_placement_root() const
-    {
-        return author_placement_root_;
-    }
-
-    /**
      * Author a converted child's transform into this node's stage (routes
      * through the edit controller). Entry point for the node transform triggers.
      * @param child The converted child node whose transform to author
@@ -364,7 +348,6 @@ class UsdStageNode3D : public godot::Node3D, public IUsdNode3D
     bool local_authoring_ = false;
 
     // Opt-in: also author the placement root's transform (default: skip it).
-    bool author_placement_root_ = false;
 
     // --- Async loading state ---
 

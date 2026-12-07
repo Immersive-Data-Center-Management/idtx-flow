@@ -25,11 +25,10 @@ class StageEditController
   public:
     StageEditController(UsdStageNode3D& owner, net::ports::IStageBridge* bridge);
 
-    /// Author `child`'s transform into the stage. No-op when `child` has no
-    /// prim path, or when neither a session drives the stage nor
-    /// `authoring_enabled` is set. The placement root is skipped unless
-    /// `author_root` is set.
-    void author_from_node(godot::Node3D* child, bool authoring_enabled, bool author_root);
+    /// Validate the current representation and restore unsupported movements.
+    /// Author supported local transforms when a session drives the stage or
+    /// authoring_enabled is set; otherwise accept display-only movement.
+    void author_from_node(godot::Node3D* child, bool authoring_enabled);
 
   private:
     UsdStageNode3D& owner_;

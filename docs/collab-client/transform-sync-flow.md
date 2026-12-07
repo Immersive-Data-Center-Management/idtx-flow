@@ -10,7 +10,7 @@ threading model, and what a new host engine reuses vs. implements — are descri
 [net-core.md](net-core.md) and [godot-binding.md](godot-binding.md). This document
 focuses on how a single transform edit travels **outbound** (a local gizmo drag ->
 peers) and **inbound** (a peer edit -> my stage + UI). How an edit is *authored*
-onto the stage (the node-owned bridge, the local-or-session gate, placement-root
+onto the stage (the node-owned bridge, the local-or-session gate, transform capability
 and nested-stage handling) is in [stage-authoring.md](stage-authoring.md).
 Create/Delete/Restore use the request flow in [structural-edits.md](structural-edits.md).
 
@@ -33,17 +33,23 @@ sequenceDiagram
 
     Note over Node: NOTIFICATION_TRANSFORM_CHANGED (gizmo drag)
     Node->>StageNode: author_node_transform(this)
-    StageNode->>Ctl: author_from_node(child, local_authoring, author_root)
+    StageNode->>Ctl: author_from_node(child, local_authoring)
     Note over Ctl: Require an active prim owned by this stage
-    Note over Ctl: Session sink OR local authoring<br/>plus placement-root gate
-    Ctl->>Bridge: author_edit(edit, Local)
-    Bridge->>Stage: author_to_usd: set raw local transform
-    Stage-->>Bridge: TfNotice: stage changed
-    Bridge-->>Engine: on_changed(final changed PrimEdit)
-    Note over Engine: remote AND armed AND snapshot_complete<br/>AND socket open AND NOT applying_remote
-    Engine->>Socket: send(edit) [immediate]
-    Note over Socket: drop if identical to last sent for this prim
-    Socket->>Wire: encode_transform_update then send_binary
+    Note over Ctl: Require supported transform capability
+    alt No session sink and local authoring disabled
+        Note over Ctl: Accept display-only movement; do not author
+    else Session sink or local authoring enabled
+        Ctl->>Bridge: author_edit(edit, Local)
+        Bridge->>Stage: author_to_usd: set raw local transform
+        Stage-->>Bridge: TfNotice: stage changed
+        opt Session sink installed
+            Bridge-->>Engine: on_changed(final changed PrimEdit)
+            Note over Engine: remote AND armed AND snapshot_complete<br/>AND socket open AND NOT applying_remote
+            Engine->>Socket: send(edit) [immediate]
+            Note over Socket: drop if identical to last sent for this prim
+            Socket->>Wire: encode_transform_update then send_binary
+        end
+    end
 ```
 
 **Key points**
@@ -52,12 +58,12 @@ sequenceDiagram
   `StageEditController` to `author_edit(edit, EditOrigin::Local)`, which writes the live stage — that
   write *is* the free local save. The USD `TfNotice` is the single "stage changed"
   source, so editor gizmo edits and script edits broadcast through the exact same
-  gate. The authoring decision (local vs. session, placement-root/sub-stage rules)
+  gate. The authoring decision (local vs. session, capability/sub-stage rules)
   lives in [stage-authoring.md](stage-authoring.md).
   Inactive prims cannot author outgoing transforms.
-- **One path, local or session.** With no session the same author runs but no sink
-  is installed, so nothing broadcasts (local-only save). A session installs the
-  sink via `attach_stage`, and the identical author now also feeds the broadcast.
+- **One path, local or session.** With no session and `local_authoring` enabled,
+  the same author runs without a sink, so nothing broadcasts (local-only save).
+  A session installs the sink via `attach_stage`, and the identical author now also feeds the broadcast.
 - **The broadcast gate** (CollabEngine::on_stage_changed) sends only when
   remote_ AND armed_ AND snapshot_complete_ AND the socket is open AND NOT
   applying_remote_; otherwise the edit is dropped.
@@ -154,11 +160,11 @@ User drags gizmo on a UsdXformNode3D (or UsdMeshInstanceNode3D)
         ▼
 [2] source/nodes/UsdStageNode3D.cpp :: author_node_transform()   (adapter)
         │   • StageEditController(*this, get_or_create_bridge())
-        │       .author_from_node(child, local_authoring_, author_placement_root_)
+        │       .author_from_node(child, local_authoring_)
         ▼
 [3] source/stage_ops/StageEditController.cpp :: author_from_node()   (adapter)
         │   • require an active prim owned by this stage
-        │   • require a session sink OR local_authoring; apply placement-root policy
+        │   • require supported transform capability and (a session sink OR local_authoring)
         │   • child->get_transform() → transform_to_prim_edit(path, display_transform)
         │   • bridge_->author_edit(edit, EditOrigin::Local)
         ▼

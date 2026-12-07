@@ -154,9 +154,9 @@ void StageBridge::build_index()
             const String prim_path = usd->get_prim_path();
             if (prim_path.is_empty()) continue;
 
-            // Skip the stage's placement root (its defaultPrim, e.g. "/World"):
-            // excluded from the broadcast index; explicit local authoring has its own policy.
-            if (is_stage_root(std::string(prim_path.utf8().get_data()))) continue;
+            // The internal payload root carries presentation; its holder broadcasts placement.
+            // Ordinary roots, including defaultPrim, participate in transform synchronization.
+            if (is_payload_view_root(std::string(prim_path.utf8().get_data()))) continue;
 
             Tracked t;
             t.node_id = n3d->get_instance_id();
@@ -267,9 +267,10 @@ void StageBridge::flush_transform_notifications(const std::string& prim_path)
     const pxr::SdfPath root(prim_path);
     for (const auto& item: tracked_)
         if (pxr::SdfPath(item.first).HasPrefix(root)) node_ids.push_back(item.second.node_id);
-    // A placement root is deliberately absent from the broadcast index.
-    if (Node3D* node = stage_node_->find_prim_node(String(prim_path.c_str())))
-        node_ids.push_back(node->get_instance_id());
+    // Internal payload roots are deliberately absent from the broadcast index.
+    if (tracked_.find(prim_path) == tracked_.end())
+        if (Node3D* node = stage_node_->find_prim_node(String(prim_path.c_str())))
+            node_ids.push_back(node->get_instance_id());
     for (uint64_t id: node_ids)
     {
         Node3D* node = Object::cast_to<Node3D>(ObjectDB::get_instance(id));
@@ -338,7 +339,8 @@ std::vector<StageBridge::ObservedEdit> StageBridge::finish_changes()
             if (node && node->get_instance_id() == tracked->second.node_id)
                 stage_node_->get_activity_controller().confirm_node(node, true);
         }
-        if (changed && stage_node_ && stage_node_->get_activity_controller().allows_local(String(path.c_str())))
+        if (changed && stage_node_ && stage_node_->get_activity_controller().allows_local(String(path.c_str())) &&
+            transform_editability(path) == net::ports::TransformEditability::Editable)
             edits.push_back({std::move(edit), tracked->second.node_id});
     }
     return edits;
@@ -356,6 +358,7 @@ void StageBridge::dispatch_changes(const std::vector<ObservedEdit>& edits)
         if (!state->alive || state->sink_revision != revision) return;
         if (!stage_node_ || !stage_node_->get_activity_controller().allows_local(String(edit.edit.prim_path.c_str())))
             continue;
+        if (transform_editability(edit.edit.prim_path) != net::ports::TransformEditability::Editable) continue;
         Node3D* node = stage_node_->find_prim_node(String(edit.edit.prim_path.c_str()));
         IUsdNode3D* usd = IUsdNode3D::from_node(node);
         if (!node || node->is_queued_for_deletion() || node->get_instance_id() != edit.node_id || !usd ||
@@ -391,6 +394,17 @@ void StageBridge::author_edit(const net::model::PrimEdit& edit, net::ports::Edit
             stage_node_->get_activity_controller().reject_node(
                 stage_node_->find_prim_node(String(edit.prim_path.c_str())));
         return;
+    }
+    if (!external && edit.kind == net::model::PrimEdit::Kind::Transform)
+    {
+        const auto capability = transform_editability(edit.prim_path);
+        if (capability != net::ports::TransformEditability::Editable)
+        {
+            if (capability == net::ports::TransformEditability::Unsupported && stage_node_)
+                stage_node_->get_activity_controller().reject_node(
+                    stage_node_->find_prim_node(String(edit.prim_path.c_str())));
+            return;
+        }
     }
     std::vector<ObservedEdit> edits;
     {
@@ -469,12 +483,6 @@ void StageBridge::author_transform(const net::model::PrimEdit& edit, bool extern
     Node3D* representation = stage_node_ ? stage_node_->find_prim_node(String(edit.prim_path.c_str())) : nullptr;
     auto* carrier = Object::cast_to<UsdStageNode3D>(representation);
     const bool payload_carrier = carrier && gpayload::is_builtin_payload_carrier(*carrier);
-    if (payload_carrier && !external && gpayload::placement_status(*carrier) != gpayload::PlacementStatus::Editable)
-    {
-        if (gpayload::placement_status(*carrier) == gpayload::PlacementStatus::Unsupported)
-            stage_node_->get_activity_controller().reject_node(carrier);
-        return;
-    }
     if (!external)
     {
         // Payload carriers first remove their separate raw/display placement mapping.
@@ -495,8 +503,15 @@ void StageBridge::author_transform(const net::model::PrimEdit& edit, bool extern
         raw.is_equal_approx(observed_payload))
         return;
 
-    author_to_usd(edit.prim_path, raw);
+    const auto written = author_to_usd(edit.prim_path, raw);
     if (!state->alive) return;
+    if (written == TransformWriteResult::Failed)
+    {
+        if (!external && stage_node_)
+            stage_node_->get_activity_controller().reject_node(
+                stage_node_->find_prim_node(String(edit.prim_path.c_str())));
+        return;
+    }
     if (payload_carrier && stage_node_)
     {
         carrier = Object::cast_to<UsdStageNode3D>(stage_node_->find_prim_node(String(edit.prim_path.c_str())));
@@ -603,8 +618,8 @@ void StageBridge::refresh_attributes(const std::string& path, const std::set<std
         }
     }
     node = Object::cast_to<Node3D>(ObjectDB::get_instance(id));
-    // finish_changes confirms indexed prims once. Only placement roots are absent from that index.
-    if (node && names.count("axis") && is_stage_root(path))
+    // finish_changes confirms indexed prims once. Internal payload roots are absent from that index.
+    if (node && names.count("axis") && is_payload_view_root(path))
         stage_node_->get_activity_controller().confirm_node(node, true);
 }
 
@@ -792,7 +807,7 @@ void StageBridge::author_set_active(const net::model::PrimEdit& edit)
     IDTX_LOG(IDTX_DEBUG, "authored active={} on '{}'", edit.active, edit.prim_path);
 }
 
-bool StageBridge::author_to_usd(const std::string& prim_path, const Transform3D& raw)
+StageBridge::TransformWriteResult StageBridge::author_to_usd(const std::string& prim_path, const Transform3D& raw)
 {
     const auto state = dispatch_state_;
     const pxr::UsdStageRefPtr stage = stage_;
@@ -802,7 +817,7 @@ bool StageBridge::author_to_usd(const std::string& prim_path, const Transform3D&
     if (!stage || !stage->GetRootLayer())
     {
         IDTX_LOG(IDTX_DEBUG, "author_to_usd bail: stage released");
-        return false;
+        return TransformWriteResult::Failed;
     }
 
     const pxr::SdfPath sdf_path(prim_path);
@@ -810,15 +825,12 @@ bool StageBridge::author_to_usd(const std::string& prim_path, const Transform3D&
     if (!prim)
     {
         IDTX_LOG(IDTX_DEBUG, "author_to_usd bail: prim not found '{}'", prim_path);
-        return false;
+        return TransformWriteResult::Failed;
     }
 
-    // A prim that holds a reference/payload can have a local typeless `def` whose
-    // local transform (the arc's placement in the referencing layer) still lives
-    // on this prim. When the composed prim is not xformable by schema type, it
-    // may still carry a valid xformOpOrder, so author onto it as well. A marked
-    // payload carrier also permits an initial placement without an existing order;
-    // only bail when there is no transform or supported representation to drive.
+    // Unloaded payload holders may be locally typeless; their composed capability
+    // was checked for Local edits. External values must also survive unsupported
+    // presentation, so retain the raw-property fallback for authoritative updates.
     pxr::UsdGeomXformable xformable(prim);
     const auto* carrier =
         stage_node_ ? Object::cast_to<UsdStageNode3D>(stage_node_->find_prim_node(String(prim_path.c_str()))) : nullptr;
@@ -826,13 +838,18 @@ bool StageBridge::author_to_usd(const std::string& prim_path, const Transform3D&
     if (!xformable && !prim.HasAttribute(pxr::UsdGeomTokens->xformOpOrder) && !payload_carrier)
     {
         IDTX_LOG(IDTX_DEBUG, "author_to_usd bail: no transform to author '{}'", prim_path);
-        return false;
+        return TransformWriteResult::Failed;
     }
 
     // Non-destructive by default: overrides go to the session layer, leaving the
     // opened root layer untouched unless RootLayer was requested.
     pxr::SdfLayerHandle target_layer =
         (edit_target == EditTarget::RootLayer) ? stage->GetRootLayer() : stage->GetSessionLayer();
+    if (!target_layer || !target_layer->PermissionToEdit() || prim.IsInstanceProxy())
+    {
+        IDTX_LOG(IDTX_WARN, "Transform target is not editable for '{}'", prim_path);
+        return TransformWriteResult::Failed;
+    }
     pxr::UsdEditContext edit_ctx(stage, target_layer);
 
     bool reset_stack = false;
@@ -855,10 +872,17 @@ bool StageBridge::author_to_usd(const std::string& prim_path, const Transform3D&
     }
     if (!matrix_op)
     {
-        xformable.ClearXformOpOrder();
-        if (!state->alive) return false;
+        // Check an existing property before changing the order, so malformed data
+        // cannot turn a rejected transform into a partial stack edit.
+        const auto existing = prim.GetAttribute(pxr::TfToken("xformOp:transform"));
+        if (existing && existing.GetTypeName() != pxr::SdfValueTypeNames->Matrix4d)
+        {
+            IDTX_LOG(IDTX_WARN, "Expected matrix4d xformOp:transform on '{}'", prim_path);
+            return TransformWriteResult::Failed;
+        }
+        if (!xformable.ClearXformOpOrder() || !state->alive) return TransformWriteResult::Failed;
         matrix_op = xformable.AddTransformOp();
-        if (!state->alive) return false;
+        if (!state->alive) return TransformWriteResult::Failed;
     }
     else
     {
@@ -882,25 +906,55 @@ bool StageBridge::author_to_usd(const std::string& prim_path, const Transform3D&
             if (unchanged)
             {
                 IDTX_LOG(IDTX_DEBUG, "unchanged, not re-authored '{}'", prim_path);
-                return false;
+                return TransformWriteResult::Unchanged;
             }
         }
     }
-    matrix_op.Set(m);
+    if (!matrix_op || matrix_op.GetAttr().GetTypeName() != pxr::SdfValueTypeNames->Matrix4d || !matrix_op.Set(m))
+        return TransformWriteResult::Failed;
     IDTX_LOG(IDTX_DEBUG, "authored xform on '{}' (target={})", prim_path,
              edit_target == EditTarget::RootLayer ? "root" : "session");
-    return true;
+    return TransformWriteResult::Authored;
 }
 
-bool StageBridge::is_stage_root(const std::string& prim_path) const
+bool StageBridge::is_payload_view_root(const std::string& prim_path) const
 {
-    if (!stage_) return false;
     // A selected payload subtree can start below the source file's default prim.
     const pxr::SdfPath selected = stage_node_ ? stage_node_->get_conversion_root() : pxr::SdfPath();
-    if (!selected.IsEmpty()) return selected.GetString() == prim_path;
-    const pxr::UsdPrim def = stage_->GetDefaultPrim();
-    if (!def) return false;
-    return def.GetPath().GetString() == prim_path;
+    return !selected.IsEmpty() && selected.GetString() == prim_path;
+}
+
+net::ports::TransformEditability StageBridge::transform_editability(const std::string& prim_path) const
+{
+    using Capability = net::ports::TransformEditability;
+    if (!stage_ || !stage_node_) return Capability::Unsupported;
+    if (is_payload_view_root(prim_path))
+    {
+        // Neither pending conversion nor fixed root presentation is a second placement level.
+        return gpayload::placement_status(*stage_node_) == gpayload::PlacementStatus::Pending ? Capability::Pending
+                                                                                              : Capability::Unsupported;
+    }
+    auto* node = stage_node_->find_prim_node(String(prim_path.c_str()));
+    const auto* usd = IUsdNode3D::from_node(node);
+    if (!node || node->is_queued_for_deletion() || !usd || usd->get_stage_node() != stage_node_)
+        return Capability::Unsupported;
+    if (auto* carrier = Object::cast_to<UsdStageNode3D>(node))
+    {
+        switch (gpayload::placement_status(*carrier))
+        {
+        case gpayload::PlacementStatus::Editable:
+            return Capability::Editable;
+        case gpayload::PlacementStatus::Pending:
+            return Capability::Pending;
+        case gpayload::PlacementStatus::Unsupported:
+            return Capability::Unsupported;
+        case gpayload::PlacementStatus::NotPayload:
+            break;
+        }
+    }
+    const auto prim = stage_->GetPrimAtPath(pxr::SdfPath(prim_path));
+    // Transform properties alone do not give a Scope (or another non-Xformable schema) placement.
+    return prim && pxr::UsdGeomXformable(prim) ? Capability::Editable : Capability::Unsupported;
 }
 
 bool StageBridge::read_prim_transform(const std::string& prim_path, Transform3D& out) const

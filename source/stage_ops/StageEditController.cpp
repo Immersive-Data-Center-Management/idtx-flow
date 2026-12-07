@@ -30,7 +30,7 @@ StageEditController::StageEditController(UsdStageNode3D& owner, net::ports::ISta
 {
 }
 
-void StageEditController::author_from_node(Node3D* child, bool authoring_enabled, bool author_root)
+void StageEditController::author_from_node(Node3D* child, bool authoring_enabled)
 {
     if (bridge_ == nullptr || child == nullptr) return;
 
@@ -49,12 +49,19 @@ void StageEditController::author_from_node(Node3D* child, bool authoring_enabled
         return;
     }
 
+    const auto capability = bridge_->transform_editability(prim_path);
+    if (capability != net::ports::TransformEditability::Editable)
+    {
+        if (capability == net::ports::TransformEditability::Unsupported) activity.reject_node(child);
+        return;
+    }
+
     // Author when a session drives this stage (a change-report sink is
     // installed) OR local authoring is opted in. Broadcast, if any, is decided
     // downstream by whether that sink is present.
     if (!has_sink && !authoring_enabled)
     {
-        if (!author_root && bridge_->is_stage_root(prim_path)) activity.confirm_node(child);
+        activity.confirm_node(child);
         IDTX_LOG(IDTX_DEBUG, "skip: gated (no session, local authoring off)");
         return;
     }
@@ -62,15 +69,6 @@ void StageEditController::author_from_node(Node3D* child, bool authoring_enabled
     if (usd == nullptr || prim_path.empty())
     {
         IDTX_LOG(IDTX_DEBUG, "skip: node has no prim path");
-        return;
-    }
-
-    // The placement root carries display-only transform; skip it unless the
-    // node opted into authoring the root.
-    if (!author_root && bridge_->is_stage_root(prim_path))
-    {
-        activity.confirm_node(child);
-        IDTX_LOG(IDTX_DEBUG, "skip: placement root '{}'", prim_path);
         return;
     }
 
