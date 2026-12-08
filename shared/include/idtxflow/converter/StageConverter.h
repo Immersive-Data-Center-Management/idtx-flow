@@ -1045,7 +1045,7 @@ class UsdStageConverter
      * @param axis The authored main axis
      * @param height The shape height
      * @param radius The shape radius (if applicable)
-     * @param radius The shape size (if applicable)
+     * @param size The shape size (if applicable)
      * @return
      */
     typename Types::ConvertedEntity* ConvertCollision(const typename Types::Transform& transform,

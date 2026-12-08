@@ -490,38 +490,8 @@ inline godot::Node3D* UsdStageConverter<types::TargetEngineGodot>::ConvertMesh(
         mesh_arrays.resize(godot::Mesh::ARRAY_MAX);
         mesh_arrays[godot::Mesh::ARRAY_VERTEX] = mesh_descriptions[MeshSection].meshData.Vertices;
         mesh_arrays[godot::Mesh::ARRAY_INDEX] = mesh_descriptions[MeshSection].meshData.Triangles;
-        mesh_arrays[godot::Mesh::ARRAY_NORMAL] = mesh_descriptions[MeshSection].meshData.Normals;
-        if (!mesh_descriptions[MeshSection].meshData.UVs.is_empty())
-            mesh_arrays[godot::Mesh::ARRAY_TEX_UV] = mesh_descriptions[MeshSection].meshData.UVs;
-        if (!mesh_descriptions[MeshSection].meshData.VertexColors.is_empty())
-            mesh_arrays[godot::Mesh::ARRAY_COLOR] = mesh_descriptions[MeshSection].meshData.VertexColors;
 
         mesh->add_surface_from_arrays(godot::Mesh::PRIMITIVE_TRIANGLES, mesh_arrays);
-
-        godot::Ref<godot::StandardMaterial3D> standard_material;
-        std::optional<godot::Ref<godot::StandardMaterial3D>> material =
-            ConvertMaterial(mesh_descriptions[MeshSection].usdMaterial);
-        if (material.has_value())
-        {
-            standard_material = material.value();
-        }
-        else
-        {
-            // use a default material if none could be created
-            standard_material.instantiate();
-            // if the current Mesh prim authored a display color as a constant value, pass this into the
-            // default material as base albedo color.
-            if (!display_colors.empty() && color_interpolation == pxr::UsdGeomTokens->constant)
-            {
-                godot::Color albedo = TypeConverter::toColor(display_colors[0]);
-                standard_material->set_albedo(albedo);
-                if (albedo.a < 1.0f) standard_material->set_transparency(godot::BaseMaterial3D::TRANSPARENCY_ALPHA);
-            }
-            else
-                standard_material->set_flag(godot::BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR, true);
-        }
-
-        mesh->surface_set_material(mesh->get_surface_count() - 1, standard_material);
     }
 
     UsdMeshInstanceNode3D* converted_node = memnew(UsdMeshInstanceNode3D);
