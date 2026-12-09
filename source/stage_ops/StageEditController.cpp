@@ -10,6 +10,7 @@
 #include <idtxflow/utils/Logger.h>
 
 #include "TransformCodec.h"
+#include "PayloadEditRouting.h"
 
 namespace gxform = idtxflow::collab::xform;
 
@@ -34,7 +35,7 @@ void StageEditController::author_from_node(Node3D* child, bool authoring_enabled
 {
     if (bridge_ == nullptr || child == nullptr) return;
 
-    const bool has_sink = bridge_->has_on_changed();
+    bool has_sink = bridge_->has_on_changed();
     IUsdNode3D* usd = IUsdNode3D::from_node(child);
     const std::string prim_path = usd ? std::string(usd->get_prim_path().utf8().get_data()) : std::string();
     IDTX_LOG(IDTX_DEBUG, "author_from_node prim='{}' authoring_enabled={} has_on_changed={}", prim_path,
@@ -56,6 +57,18 @@ void StageEditController::author_from_node(Node3D* child, bool authoring_enabled
         return;
     }
 
+    UsdStageNode3D* authoring_owner = nullptr;
+    pxr::SdfPath canonical;
+    if (!payload::authoring_route(owner_, pxr::SdfPath(prim_path), authoring_owner, canonical))
+    {
+        activity.reject_node(child);
+        return;
+    }
+    auto* authoring_bridge = authoring_owner->get_or_create_bridge();
+    if (!authoring_bridge) return;
+    has_sink = authoring_bridge->has_on_changed();
+    authoring_enabled = authoring_owner->get_local_authoring();
+
     // Author when a session drives this stage (a change-report sink is
     // installed) OR local authoring is opted in. Broadcast, if any, is decided
     // downstream by whether that sink is present.
@@ -75,8 +88,8 @@ void StageEditController::author_from_node(Node3D* child, bool authoring_enabled
     // Author the node's local transform (not its world transform): a parent
     // move changes a child's world transform but not its local. This is a local
     // edit, so it is reported back for broadcast.
-    bridge_->author_edit(gxform::transform_to_prim_edit(prim_path, child->get_transform()),
-                         net::ports::EditOrigin::Local);
+    authoring_bridge->author_edit(gxform::transform_to_prim_edit(canonical.GetString(), child->get_transform()),
+                                  net::ports::EditOrigin::Local);
 }
 
 } // namespace collab

@@ -282,10 +282,6 @@ Client-side:
   download/convert fails after a session was created, the wizard removes the node but
   does not end the session, so the backend session and its socket stay alive until
   explicit teardown such as `end_session`.
-- **Payload child edits have no outer-session path mapping** — references generally
-  compose into the outer stage namespace; unloaded payloads use separate nested
-  stage nodes. Moving a supported payload holder can sync its placement, but
-  editing a nested payload child does not automatically reach the outer session.
 - **Payload placement editing does not support animated root transforms, reset
   transform stacks or custom root representations.** Unsupported local placement
   edits are reverted.
