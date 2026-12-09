@@ -55,8 +55,7 @@ void UsdStageNode3D::author_node_transform(Node3D* child)
         IDTX_LOGF(IDTX_DEBUG, "author_node_transform: no bridge (no live stage)");
         return;
     }
-    idtxflow::collab::StageEditController(*this, bridge)
-        .author_from_node(child, local_authoring_, author_placement_root_);
+    idtxflow::collab::StageEditController(*this, bridge).author_from_node(child, local_authoring_);
 }
 
 void UsdStageNode3D::_delete_activity_controller(idtxflow::collab::StageActivityController* controller)
@@ -889,11 +888,6 @@ void UsdStageNode3D::_bind_methods()
                  "set_local_authoring", "get_local_authoring");
 
     ClassDB::bind_method(D_METHOD("save_stage", "out_uri"), &UsdStageNode3D::save_stage);
-
-    ClassDB::bind_method(D_METHOD("set_author_placement_root", "enabled"), &UsdStageNode3D::set_author_placement_root);
-    ClassDB::bind_method(D_METHOD("get_author_placement_root"), &UsdStageNode3D::get_author_placement_root);
-    ADD_PROPERTY(PropertyInfo(Variant::BOOL, "author_placement_root", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_DEFAULT),
-                 "set_author_placement_root", "get_author_placement_root");
 
     // Registration required to allow deferred calling
     ClassDB::bind_method(D_METHOD("_pack_and_save_cached_scene"), &UsdStageNode3D::_pack_and_save_cached_scene);

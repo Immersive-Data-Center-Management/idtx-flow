@@ -40,18 +40,17 @@ local editing as well as collaboration.
 A converted prim node whose transform changes (gizmo drag or Inspector edit) calls
 `UsdStageNode3D::author_node_transform(child)`, which uses a `StageEditController`
 borrowing the owning stage and bridge to call
-`author_from_node(child, authoring_enabled, author_root)`:
+`author_from_node(child, authoring_enabled)`:
 
 ```
 NOTIFICATION_TRANSFORM_CHANGED
         ▼
 UsdStageNode3D::author_node_transform(child)
         ▼
-StageEditController(owner, bridge).author_from_node(child, local_authoring_, author_placement_root_)
-        │   require an active, available prim owned by this stage
-        │   skip if  !bridge->has_on_changed()  AND  !authoring_enabled
-        │   skip if  node has no prim path
-        │   skip if  bridge->is_stage_root(prim_path)  AND  !author_root
+StageEditController(owner, bridge).author_from_node(child, local_authoring_)
+        │   require a prim path and an active, available node owned by this stage
+        │   require supported transform capability; leave pending conversion alone
+        │   if no session and local authoring is off: accept display-only movement and return
         ▼
 bridge->author_edit(transform_to_prim_edit(prim_path, child->get_transform()), EditOrigin::Local)
 ```
@@ -96,18 +95,17 @@ bridge->author_edit(transform_to_prim_edit(prim_path, child->get_transform()), E
 
 ---
 
-## Placement root — display-only, not authored (transform policy)
+## Transform editability
 
-The stage's **placement root** is its `defaultPrim` (e.g. `/World`). It carries
-display-only placement (metres-per-unit scale + up-axis rotation), so moving it is
-a Godot-only gesture and is **not** authored by default:
-`StageEditController` skips a prim for which `bridge->is_stage_root(prim_path)` is
-true, unless the node sets `author_placement_root` (an Inspector bool, default
-off). `is_stage_root` uses the selected root for nested payloads and `defaultPrim`
-for ordinary stages, including after cache reload.
+Local transform authoring requires a composed `UsdGeomXformable` prim and a
+supported representation. The stage's `defaultPrim` follows the same rules as
+other prims. Edits rejected by the authoring path restore the accepted pose
+without broadcasting the requested transform.
 
-This skip is a **transform-authoring policy**, scoped to transform edits - it is
-not a universal "the root is untouchable" rule.
+The internal selected-payload root is presentation-only; its holder owns placement.
+The outer `UsdStageNode3D` container provides Godot-only scene placement and does
+not author a USD pseudo-root transform.
+
 Core protects its `defaultPrim` from deletion as a separate structural policy.
 
 ---
@@ -127,23 +125,23 @@ References compose into the containing stage. Payloads load as their **own**
   sub-USD's own root. (A node that *is itself* a sub-stage authors against its
   containing stage via an ancestor walk.)
 
-### Reference/payload holders are typeless — author and read them anyway
+### Reference/payload holder transformability
 
-Arc holders are idiomatically authored as a **typeless** `def "Name"
-(references/payload = …)` whose local transform lives on that prim. A typeless prim
-is not an xformable *by schema type*, yet carries a valid `xformOpOrder`. Both the
-write and read paths accept the same prims so a holder's authored placement can
-also be read back; the outbound path reports a change by *reading* the prim. The
-`UsdGeomXformable` API
-(`AddTransformOp`/`GetOrderedXformOps`/`GetLocalTransformation`) works on a typeless
-prim regardless of the typed-schema check.
+A typeless holder inherits its composed type from the selected source prim:
+a `Cube` or `Xform` supplies transformability, while a `Scope` does not. A type
+authored on the holder can override the source type. Having `xformOpOrder` alone
+does not make a prim transformable.
+
+For unloaded payload holders, `PayloadPlacement` checks the composed selected root
+and its representation.
 
 ### Payload placement and its support boundary
 
 `PayloadPlacement` separates the carrier's editable placement from the converted
 asset root so placement is applied once. It keeps the containing stage's axis/unit
-conversion out of authored USD transforms. This supports **one nonanimated built-in Xform
-root matching the selected source prim (explicit target or defaultPrim)**, with any number of descendants,
+conversion out of authored USD transforms. This supports **one static built-in Xform
+or Mesh, Cube, Sphere, Cone, Cylinder, Capsule or Plane root**, selected through
+an explicit target or defaultPrim, with any number of descendants,
 for initial loading and later creation in local or live stages. See
 [Behavior, limitations & gaps](usage.md#behavior-limitations--gaps) for other
 asset-root representations and nested-descendant synchronization.
@@ -238,6 +236,6 @@ download-cache copy).
 | `StageBridge` (`IStageBridge`), `StageEditController`, `StageActivityController`, `PayloadPlacement`, `StageSaveController`, `TransformCodec` | `source/stage_ops/` |
 | `StagePersistence` (flatten/export, engine-agnostic) | `shared/include/idtxflow/stage_ops/`, `shared/src/idtxflow/stage_ops/` |
 | `UsdAssetPath` (OpenUSD asset-identifier anchoring, engine-agnostic) | `shared/include/idtxflow/resolver/UsdAssetPath.h` |
-| `UsdStageNode3D` (owns the bridge, `local_authoring` / `author_placement_root`, `save_stage`) | `source/nodes/`, `shared/include/idtxflow_godot/nodes/` |
+| `UsdStageNode3D` (owns the bridge, `local_authoring`, `save_stage`) | `source/nodes/`, `shared/include/idtxflow_godot/nodes/` |
 | Authoring **port** (`IStageBridge`) | `shared/include/idtxflow/net/ports/` |
 

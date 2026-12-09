@@ -81,9 +81,11 @@ without any session. Enable it per node:
   converted child prim authors its transform into the stage's session layer
   (non-destructive; the opened file is untouched). With it off and no session, moves
   are Godot-only and nothing is authored.
-- **`author_placement_root`** (Inspector bool, **off by default**) — the stage's
-  placement root (its `defaultPrim`, e.g. `/World`) carries display-only placement and
-  is not authored unless this is on.
+
+The same rules apply to the stage's default prim and other supported prims.
+Transform authoring requires a transformable composed prim and a supported
+representation. The outer stage container remains movable for Godot-only scene
+placement.
 
 See [stage-authoring.md](stage-authoring.md) for where edits land and how nested
 stages / reference-payload holders route.
@@ -223,9 +225,6 @@ for details. If an ancestor is inactive, restore that ancestor first.
 
 ### By design (intended behavior)
 
-- **The placement root is display-only by default** — moving the `defaultPrim`
-  (e.g. `/World`) is not authored unless `author_placement_root` is on. That option
-  permits local authoring but does not enable outgoing root-transform reports.
 - **Moving a reference/payload holder repositions the instance, not the sub-USD** — the
   edit lands on the holder in the referencing layer, not inside the referenced file.
 - **Session-layer edits are in-memory** — local and session authoring write the stage's

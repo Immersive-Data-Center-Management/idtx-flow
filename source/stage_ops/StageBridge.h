@@ -78,12 +78,9 @@ class StageBridge : public net::ports::IStageBridge, public pxr::TfWeakBase
         return stage_node_;
     }
 
-    /// Whether `prim_path` is this stage's placement root (its defaultPrim,
-    /// e.g. "/World"). The root carries display-only placement (MPU scale +
-    /// up-axis rotation), so it is excluded from the transform broadcast index.
-    /// The node's separate placement-root policy controls explicit local authoring.
-    /// Resolved from defaultPrim, so it survives the .scn cache reload.
-    bool is_stage_root(const std::string& prim_path) const override;
+    /// Inspect composed USD transformability and the current representation's capability.
+    /// Activity and authoring permissions are checked separately.
+    net::ports::TransformEditability transform_editability(const std::string& prim_path) const override;
 
     // IStageBridge
     /// Rebuild the prim-to-node lookup, keeping the last recorded transforms
@@ -185,7 +182,15 @@ class StageBridge : public net::ports::IStageBridge, public pxr::TfWeakBase
     void dispatch_changes(const std::vector<ObservedEdit>& edits);
 
     // Write only raw USD-local values; presentation is handled at the node boundary.
-    bool author_to_usd(const std::string& prim_path, const godot::Transform3D& raw);
+    enum class TransformWriteResult
+    {
+        Failed,
+        Unchanged,
+        Authored
+    };
+    TransformWriteResult author_to_usd(const std::string& prim_path, const godot::Transform3D& raw);
+    // The separately converted payload root carries presentation; its holder owns placement.
+    bool is_payload_view_root(const std::string& prim_path) const;
     bool read_prim_transform(const std::string& prim_path, godot::Transform3D& out) const;
     // Identity for ordinary children and nested payload content; actual converted
     // root parentage, rather than defaultPrim identity, selects the outer map.

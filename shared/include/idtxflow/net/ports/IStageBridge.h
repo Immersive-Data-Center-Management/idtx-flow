@@ -30,6 +30,14 @@ enum class EditOrigin
     External
 };
 
+/// Local transform capability, independent of activity and authoring permissions.
+enum class TransformEditability
+{
+    Editable,
+    Pending, // Initialization is not a user edit; leave the representation undisturbed.
+    Unsupported
+};
+
 struct IStageBridge
 {
     virtual ~IStageBridge() = default;
@@ -54,10 +62,9 @@ struct IStageBridge
     /// local-authoring path stand down when another driver owns the stage.
     virtual bool has_on_changed() const = 0;
 
-    /// Whether `prim_path` is the stage's placement root (its defaultPrim).
-    /// The root carries display-only placement, never an authored transform,
-    /// so it is excluded from authoring/sync.
-    virtual bool is_stage_root(const std::string& prim_path) const = 0;
+    /// Inspect composed transform capability without loading or changing the stage.
+    /// defaultPrim selection does not determine editability.
+    virtual TransformEditability transform_editability(const std::string& prim_path) const = 0;
 };
 
 } // namespace ports

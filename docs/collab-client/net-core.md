@@ -237,7 +237,8 @@ writes the live stage (the free local save); `author_edit(edit, EditOrigin::Exte
 applies an inbound transform or structural edit with loopback suppression.
 `read_prim` reads a transform, `set_on_changed` /
 `has_on_changed` register and report the sink the bridge fires on stage-originated
-changes, and `is_stage_root` identifies the display-only placement root. The bridge
+changes, and `transform_editability` reports local representation capability
+(Editable, Pending or Unsupported), independently of activity and permissions. The bridge
 is owned by the host stage node and borrowed by the engine — see
 [stage-authoring.md](stage-authoring.md).
 
