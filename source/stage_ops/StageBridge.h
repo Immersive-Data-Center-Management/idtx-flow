@@ -52,9 +52,9 @@ namespace collab
 class StageBridge : public net::ports::IStageBridge, public pxr::TfWeakBase
 {
   public:
-    /// Which composed layer author_to_usd writes into. SessionLayer is the
-    /// in-memory override slot (non-destructive); RootLayer edits the opened
-    /// root layer directly. OverrideLayer behaves as SessionLayer.
+    /// Selects the USD layer used for authored edits. SessionLayer writes
+    /// in-memory overrides; RootLayer modifies the root layer in memory.
+    /// OverrideLayer behaves as SessionLayer.
     enum class EditTarget
     {
         SessionLayer,
@@ -81,6 +81,9 @@ class StageBridge : public net::ports::IStageBridge, public pxr::TfWeakBase
     /// Inspect composed USD transformability and the current representation's capability.
     /// Activity and authoring permissions are checked separately.
     net::ports::TransformEditability transform_editability(const std::string& prim_path) const override;
+
+    /// Resolve an indexed stage-local representation, checking its current owner and identity.
+    godot::Node3D* indexed_node(const std::string& prim_path) const;
 
     // IStageBridge
     /// Rebuild the prim-to-node lookup, keeping the last recorded transforms
@@ -166,6 +169,22 @@ class StageBridge : public net::ports::IStageBridge, public pxr::TfWeakBase
     void author_attributes(const net::model::PrimEdit& edit);
     void refresh_attributes(const std::string& path, const std::set<std::string>& names);
 
+    // Payload-child transform authoring and selected-view synchronization.
+    /// Validate writable layers, transform property types and targets along the payload-view chain.
+    bool can_project_transform(const std::string& path) const;
+    /// Apply a raw USD transform to a selected view without reporting a local edit.
+    void project_transform(const net::model::PrimEdit& edit);
+    /// Write the containing-stage transform override and mirror it into the affected payload view.
+    bool author_payload_child_transform(const net::model::PrimEdit& edit, bool external);
+    /// Delegate movement rejection to the originating representation's activity controller.
+    void reject_routed_transform(const std::string& path);
+
+    /// Write a matrix and operation order directly into the edit layer, including for unloaded children.
+    bool write_sparse_transform(const std::string& path, const godot::Transform3D& raw);
+    /// Remove representation display adjustments, following its payload boundary chain when needed.
+    godot::Transform3D raw_transform_from_display(const std::string& prim_path,
+                                                  const godot::Transform3D& display) const;
+
     // Create missing Godot nodes and reconcile retained activity after the USD write.
     // External edits must also update the scene without being sent back out.
     // Only prim resync paths change the node tree; property paths trigger
@@ -188,7 +207,7 @@ class StageBridge : public net::ports::IStageBridge, public pxr::TfWeakBase
         Unchanged,
         Authored
     };
-    TransformWriteResult author_to_usd(const std::string& prim_path, const godot::Transform3D& raw);
+    TransformWriteResult write_transform_to_usd(const std::string& prim_path, const godot::Transform3D& raw);
     // The separately converted payload root carries presentation; its holder owns placement.
     bool is_payload_view_root(const std::string& prim_path) const;
     bool read_prim_transform(const std::string& prim_path, godot::Transform3D& out) const;

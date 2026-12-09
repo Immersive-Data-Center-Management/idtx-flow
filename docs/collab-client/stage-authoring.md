@@ -50,18 +50,16 @@ UsdStageNode3D::author_node_transform(child)
 StageEditController(owner, bridge).author_from_node(child, local_authoring_)
         │   require a prim path and an active, available node owned by this stage
         │   require supported transform capability; leave pending conversion alone
-        │   if no session and local authoring is off: accept display-only movement and return
+        │   resolve the authoring stage, its bridge and the canonical instance path
+        │   use that stage's session/local_authoring gate; otherwise accept display-only movement
         ▼
-bridge->author_edit(transform_to_prim_edit(prim_path, child->get_transform()), EditOrigin::Local)
+authoring_bridge->author_edit(transform_to_prim_edit(canonical_path, child->get_transform()), EditOrigin::Local)
 ```
 
 - **Inclusive gate.** The edit is authored when **either** a session drives the
-  stage (a change-report sink is installed → `has_on_changed()`), **or** the node
-  opted into local authoring (`local_authoring`, an Inspector bool, off by
-  default). Local simply means *no sink is installed, so nothing broadcasts* — the
-  write still lands in the stage.
-- **Mutual exclusion** is preserved: a session installs the sink, so the local
-  branch stands down (it only acts when there is no sink). One move → one author.
+  resolved authoring stage (a change-report sink is installed), **or** that stage
+  enables `local_authoring` (off by default). With no sink, the write stays local.
+  Enabling both uses the same authoring path once.
 - The controller borrows the stage and bridge. It rejects edits to foreign or
   inactive prims; programmatic presentation updates do not start another edit.
 
@@ -69,14 +67,15 @@ bridge->author_edit(transform_to_prim_edit(prim_path, child->get_transform()), E
 
 ## What the bridge authors
 
-`StageBridge::author_edit(edit, origin)` dispatches `Transform`, `CreatePrim` and
-`SetActive` edits. For transforms it calls `author_transform`, then
-`author_to_usd(prim_path, Transform3D)`:
+`StageBridge::author_edit(edit, origin)` dispatches `Transform`, `CreatePrim`,
+`SetActive` and `SetAttributes` edits. Ordinary transforms use `author_transform`
+and `write_transform_to_usd`; payload-child transforms also synchronize the
+selected view.
 
 - **Edit target.** `EditTarget{SessionLayer, RootLayer, OverrideLayer}` selects the
   composed layer written. Default `SessionLayer` is the in-memory, non-destructive
-  override slot (the opened file is untouched); `RootLayer` edits the opened file
-  directly; `OverrideLayer` behaves as `SessionLayer`. Local and collab both use
+  override slot (the opened file is untouched); `RootLayer` edits the root layer
+  in memory; `OverrideLayer` behaves as `SessionLayer`. Local and collab both use
   the session-layer slot.
 - **Local transform, not world.** The node's *local* transform is authored. A
   parent move changes a child's world transform but not its local, so children are
@@ -112,18 +111,21 @@ Core protects its `defaultPrim` from deletion as a separate structural policy.
 
 ## Nested stages & sub-stage routing
 
-References compose into the containing stage. Payloads load as their **own**
-`UsdStageNode3D`, rooted at `/`, with their **own** bridge, index, and
-`local_authoring` flag. Consequences:
+References compose into the containing stage. Payloads use separate selected
+views for conversion, with their own bridge and node index.
 
-- A prim inside a sub-scene is authored against the **nearest** ancestor stage
-  node, so its edit lands in that sub-stage's layer (not the base stage's). Each
-  sub-stage node gates independently (its own `local_authoring` / session sink).
-- A move of a *holder* node (a prim that carries a reference/payload arc, e.g.
-  `/World/Environment`) is authored on the **parent** stage: it repositions the
-  arc's placement in the *referencing* layer. It does **not** modify the referenced
-  sub-USD's own root. (A node that *is itself* a sub-stage authors against its
-  containing stage via an ancestor walk.)
+A payload child's local transform is authored at its instance path in the
+containing stage. For `@asset.usda@</Root>` on `/World/Item`, editing `/Root/Cube`
+writes an override at `/World/Item/Cube`. The selected `/Root` maps onto the holder;
+it does not add another child. Nested payload boundaries repeat this mapping.
+
+The containing stage's session or `local_authoring` setting controls the write.
+Other instances and source assets remain unchanged. Incoming transforms update
+the corresponding view without an echo, including updates received during loading.
+
+Moving a holder writes its placement on the containing prim. The internal selected
+root remains presentation-only. Child structural edits and editor selection are
+separate from transform routing.
 
 ### Reference/payload holder transformability
 
@@ -144,7 +146,7 @@ or Mesh, Cube, Sphere, Cone, Cylinder, Capsule or Plane root**, selected through
 an explicit target or defaultPrim, with any number of descendants,
 for initial loading and later creation in local or live stages. See
 [Behavior, limitations & gaps](usage.md#behavior-limitations--gaps) for other
-asset-root representations and nested-descendant synchronization.
+asset-root representations.
 
 ---
 

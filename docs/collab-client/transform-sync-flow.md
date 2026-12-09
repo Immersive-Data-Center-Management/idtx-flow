@@ -36,11 +36,12 @@ sequenceDiagram
     StageNode->>Ctl: author_from_node(child, local_authoring)
     Note over Ctl: Require an active prim owned by this stage
     Note over Ctl: Require supported transform capability
+    Note over Ctl: Resolve the authoring bridge and canonical instance path
     alt No session sink and local authoring disabled
         Note over Ctl: Accept display-only movement; do not author
     else Session sink or local authoring enabled
         Ctl->>Bridge: author_edit(edit, Local)
-        Bridge->>Stage: author_to_usd: set raw local transform
+        Bridge->>Stage: Write raw local transform at the canonical path
         Stage-->>Bridge: TfNotice: stage changed
         opt Session sink installed
             Bridge-->>Engine: on_changed(final changed PrimEdit)
@@ -108,7 +109,7 @@ sequenceDiagram
     Socket->>Engine: decode, RemoteEdit, on_remote_edit
     Note over Engine: Main thread, current session<br/>applying_remote = true
     Engine->>Bridge: author_edit(edit, External)
-    Bridge->>Stage: author_to_usd: store raw transform
+    Bridge->>Stage: Write raw transform at the canonical path
     Stage-->>Bridge: TfNotice: no outbound report for External
     Bridge->>GNode: Apply display transform without echo
     Bridge-->>Engine: Applied, clear applying_remote
@@ -164,13 +165,15 @@ User drags gizmo on a UsdXformNode3D (or UsdMeshInstanceNode3D)
         ▼
 [3] source/stage_ops/StageEditController.cpp :: author_from_node()   (adapter)
         │   • require an active prim owned by this stage
-        │   • require supported transform capability and (a session sink OR local_authoring)
-        │   • child->get_transform() → transform_to_prim_edit(path, display_transform)
-        │   • bridge_->author_edit(edit, EditOrigin::Local)
+        │   • require supported transform capability
+        │   • resolve the authoring bridge/path and check its session/local_authoring gate
+        │   • child->get_transform() → transform_to_prim_edit(canonical_path, display_transform)
+        │   • authoring_bridge->author_edit(edit, EditOrigin::Local)
         ▼
 [4] source/stage_ops/StageBridge.cpp :: author_edit()   (adapter, Godot+pxr)
         │   • convert display transform to raw USD placement
-        │   • author_transform → author_to_usd, guarded against nested edits
+        │   • author_transform → write_transform_to_usd for ordinary transforms
+        │   • payload-child transforms write the containing override and project it into the view
         ▼
 [5] StageBridge :: _on_objects_changed()  (TfNotice listener)
         │   • finish USD/node updates; report only changed final transforms

@@ -38,6 +38,7 @@
 #include "converter/BuiltinGeometryPresentation.h"
 #include "PayloadPlacement.h"
 #include "PayloadAttributes.h"
+#include "PayloadEditRouting.h"
 #include "StageActivityController.h"
 #include "StageAttributeController.h"
 
@@ -118,6 +119,37 @@ StageBridge::~StageBridge()
     dispatch_state_->alive = false;
     ++dispatch_state_->sink_revision;
     revoke_listener();
+}
+
+Node3D* StageBridge::indexed_node(const std::string& path) const
+{
+    const auto found = tracked_.find(path);
+    if (found == tracked_.end() || !stage_node_) return nullptr;
+    auto* node = Object::cast_to<Node3D>(ObjectDB::get_instance(found->second.node_id));
+    const auto* usd = IUsdNode3D::from_node(node);
+    if (!node || node->is_queued_for_deletion() || !usd || usd->get_stage_node() != stage_node_ ||
+        std::string(usd->get_prim_path().utf8().get_data()) != path)
+        return nullptr;
+    for (auto* parent = node->get_parent(); parent; parent = parent->get_parent())
+        if (auto* owner = Object::cast_to<UsdStageNode3D>(parent)) return owner == stage_node_ ? node : nullptr;
+    return nullptr;
+}
+
+Transform3D StageBridge::raw_transform_from_display(const std::string& path, const Transform3D& display) const
+{
+    if (!stage_node_) return display;
+    const auto route = gpayload::child_route(*stage_node_, pxr::SdfPath(path));
+    if (auto* carrier = Object::cast_to<UsdStageNode3D>(ObjectDB::get_instance(route.carrier_id));
+        carrier && !route.source_path.IsEmpty())
+        if (auto* bridge = static_cast<StageBridge*>(carrier->get_or_create_bridge()))
+            return bridge->raw_transform_from_display(route.source_path.GetString(), display);
+    auto* node = stage_node_->find_prim_node(String(path.c_str()));
+    if (auto* carrier = Object::cast_to<UsdStageNode3D>(node);
+        carrier && gpayload::is_builtin_payload_carrier(*carrier))
+        return gpayload::payload_from_display(*carrier, display);
+    auto raw = root_mapping_for(node).to_usd(display);
+    raw.basis = gbuiltin::strip_spine_axis(raw.basis, spine_axis_for(path, node));
+    return raw;
 }
 
 void StageBridge::build_index()
@@ -246,6 +278,7 @@ void StageBridge::reconcile_structural(const std::set<pxr::SdfPath>& paths)
     {
         if (!prim_path.IsPrimPath()) continue;
         const std::string key = prim_path.GetString();
+        if (gpayload::child_route(*stage_node_, prim_path).carrier_id) continue;
         pxr::UsdPrim prim = stage_->GetPrimAtPath(prim_path);
         if (prim && prim.IsActive() && !stage_node_->find_prim_node(String(key.c_str())))
         {
@@ -370,6 +403,30 @@ void StageBridge::dispatch_changes(const std::vector<ObservedEdit>& edits)
 
 bool StageBridge::read_prim(const std::string& prim_path, net::model::PrimEdit& out) const
 {
+    if (stage_node_)
+    {
+        const auto route = gpayload::child_route(*stage_node_, pxr::SdfPath(prim_path));
+        if (route.carrier_id)
+        {
+            const auto layer =
+                edit_target_ == EditTarget::RootLayer ? stage_->GetRootLayer() : stage_->GetSessionLayer();
+            pxr::GfMatrix4d matrix;
+            if (const auto attr = layer->GetAttributeAtPath(
+                    pxr::SdfPath(prim_path).AppendProperty(pxr::TfToken("xformOp:transform")));
+                attr && attr->GetDefaultValue().IsHolding<pxr::GfMatrix4d>())
+            {
+                matrix = attr->GetDefaultValue().UncheckedGet<pxr::GfMatrix4d>();
+                gxform::transform_to_prim_edit(prim_path, gfmatrix_to_transform(matrix), out);
+                return true;
+            }
+            auto* carrier = Object::cast_to<UsdStageNode3D>(ObjectDB::get_instance(route.carrier_id));
+            auto* bridge = carrier ? carrier->get_or_create_bridge() : nullptr;
+            if (!bridge || route.source_path.IsEmpty() || !bridge->read_prim(route.source_path.GetString(), out))
+                return false;
+            out.prim_path = prim_path;
+            return true;
+        }
+    }
     Transform3D xform;
     if (!read_prim_transform(prim_path, xform)) return false;
     gxform::transform_to_prim_edit(prim_path, xform, out);
@@ -387,6 +444,33 @@ void StageBridge::author_edit(const net::model::PrimEdit& edit, net::ports::Edit
     // External updates the recorded values without reporting them. The per-kind
     // helpers below do not control this guard.
     const bool external = (origin == net::ports::EditOrigin::External);
+    if (edit.kind == net::model::PrimEdit::Kind::Transform && stage_node_ &&
+        gpayload::child_route(*stage_node_, pxr::SdfPath(edit.prim_path)).carrier_id)
+    {
+        const auto route = gpayload::child_route(*stage_node_, pxr::SdfPath(edit.prim_path));
+        const auto revision = state->sink_revision;
+        bool changed = false;
+        net::model::PrimEdit reported;
+        {
+            AuthoringScope scope(state);
+            changed = author_payload_child_transform(edit, external);
+            if (!state->alive) return;
+            finish_changes();
+            if (!state->alive) return;
+            if (changed) changed = read_prim(edit.prim_path, reported);
+        }
+        // Only this containing bridge reports the completed raw value. View writes are External.
+        const auto current = gpayload::child_route(*stage_node_, pxr::SdfPath(edit.prim_path));
+        if (state->sink_revision != revision || current.carrier_id != route.carrier_id ||
+            current.source_path != route.source_path)
+            return;
+        const auto sink = on_changed_;
+        if (!external && changed && sink &&
+            transform_editability(edit.prim_path) == net::ports::TransformEditability::Editable)
+            sink(reported);
+        return;
+    }
+
     if (!external && edit.kind == net::model::PrimEdit::Kind::Transform &&
         (!stage_node_ || !stage_node_->get_activity_controller().allows_local(String(edit.prim_path.c_str()))))
     {
@@ -430,6 +514,139 @@ void StageBridge::author_edit(const net::model::PrimEdit& edit, net::ports::Edit
     }
     // Remember external values for later comparisons without reporting them as local changes.
     if (!external) dispatch_changes(edits);
+}
+
+bool StageBridge::write_sparse_transform(const std::string& text, const Transform3D& raw)
+{
+    const auto layer = edit_target_ == EditTarget::RootLayer ? stage_->GetRootLayer() : stage_->GetSessionLayer();
+    if (!layer || !layer->PermissionToEdit()) return false;
+    const pxr::SdfPath path(text);
+    const auto matrix_path = path.AppendProperty(pxr::TfToken("xformOp:transform"));
+    const auto order_path = path.AppendProperty(pxr::TfToken("xformOpOrder"));
+    auto matrix = layer->GetAttributeAtPath(matrix_path);
+    auto order = layer->GetAttributeAtPath(order_path);
+    if ((matrix && matrix->GetTypeName() != pxr::SdfValueTypeNames->Matrix4d) ||
+        (order && order->GetTypeName() != pxr::SdfValueTypeNames->TokenArray) ||
+        layer->GetRelationshipAtPath(matrix_path) || layer->GetRelationshipAtPath(order_path))
+        return false;
+    const pxr::SdfChangeBlock block;
+    const auto spec = pxr::SdfCreatePrimInLayer(layer, path);
+    if (!spec) return false;
+    if (!matrix) matrix = pxr::SdfAttributeSpec::New(spec, "xformOp:transform", pxr::SdfValueTypeNames->Matrix4d);
+    if (!order)
+        order = pxr::SdfAttributeSpec::New(spec, "xformOpOrder", pxr::SdfValueTypeNames->TokenArray,
+                                           pxr::SdfVariabilityUniform);
+    return matrix && order && matrix->SetDefaultValue(pxr::VtValue(transform_to_gfmatrix(raw))) &&
+           order->SetDefaultValue(pxr::VtValue(pxr::VtTokenArray{pxr::TfToken("xformOp:transform")}));
+}
+
+bool StageBridge::can_project_transform(const std::string& path) const
+{
+    if (!stage_ || !stage_node_) return false;
+    const auto layer = edit_target_ == EditTarget::RootLayer ? stage_->GetRootLayer() : stage_->GetSessionLayer();
+    if (!layer || !layer->PermissionToEdit()) return false;
+    const pxr::SdfPath usd_path(path);
+    const auto matrix_path = usd_path.AppendProperty(pxr::TfToken("xformOp:transform"));
+    const auto order_path = usd_path.AppendProperty(pxr::TfToken("xformOpOrder"));
+    const auto matrix = layer->GetAttributeAtPath(matrix_path);
+    const auto order = layer->GetAttributeAtPath(order_path);
+    if ((matrix && matrix->GetTypeName() != pxr::SdfValueTypeNames->Matrix4d) ||
+        (order && order->GetTypeName() != pxr::SdfValueTypeNames->TokenArray) ||
+        layer->GetRelationshipAtPath(matrix_path) || layer->GetRelationshipAtPath(order_path))
+        return false;
+    const auto route = gpayload::child_route(*stage_node_, usd_path);
+    if (auto* carrier = Object::cast_to<UsdStageNode3D>(ObjectDB::get_instance(route.carrier_id)))
+    {
+        auto* bridge = static_cast<StageBridge*>(carrier->get_or_create_bridge());
+        return bridge && !route.source_path.IsEmpty() && bridge->can_project_transform(route.source_path.GetString());
+    }
+    const auto prim = stage_->GetPrimAtPath(usd_path);
+    if (!prim || !prim.IsActive() || prim.IsInstanceProxy() || prim.IsInPrototype()) return false;
+    if (prim.GetRelationship(pxr::TfToken("xformOp:transform")) || prim.GetRelationship(pxr::TfToken("xformOpOrder")))
+        return false;
+    const auto composed_matrix = prim.GetAttribute(pxr::TfToken("xformOp:transform"));
+    const auto composed_order = prim.GetAttribute(pxr::TfToken("xformOpOrder"));
+    return (!composed_matrix || composed_matrix.GetTypeName() == pxr::SdfValueTypeNames->Matrix4d) &&
+           (!composed_order || composed_order.GetTypeName() == pxr::SdfValueTypeNames->TokenArray);
+}
+
+void StageBridge::project_transform(const net::model::PrimEdit& edit)
+{
+    if (!stage_node_ || dispatch_state_->authoring) return;
+    if (gpayload::child_route(*stage_node_, pxr::SdfPath(edit.prim_path)).carrier_id)
+    {
+        author_edit(edit, net::ports::EditOrigin::External);
+        return;
+    }
+    const auto state = dispatch_state_;
+    AuthoringScope scope(state);
+    // Replace the complete composed local stack in this projection, matching the outer override.
+    if (!write_sparse_transform(edit.prim_path, gxform::prim_edit_to_transform(edit)) || !state->alive) return;
+    author_transform(edit, true);
+    if (state->alive) finish_changes();
+}
+
+bool StageBridge::author_payload_child_transform(const net::model::PrimEdit& edit, bool external)
+{
+    const auto state = dispatch_state_;
+    const auto route = gpayload::child_route(*stage_node_, pxr::SdfPath(edit.prim_path));
+    auto* carrier = Object::cast_to<UsdStageNode3D>(ObjectDB::get_instance(route.carrier_id));
+    if (!carrier) return false;
+    const auto view = carrier->get_stage();
+    auto* nested = static_cast<StageBridge*>(carrier->get_or_create_bridge());
+    if (!external && (!nested || route.source_path.IsEmpty() ||
+                      transform_editability(edit.prim_path) != net::ports::TransformEditability::Editable ||
+                      !can_project_transform(edit.prim_path)))
+    {
+        reject_routed_transform(edit.prim_path);
+        return false;
+    }
+    const auto raw = external ? gxform::prim_edit_to_transform(edit)
+                              : raw_transform_from_display(edit.prim_path, gxform::prim_edit_to_transform(edit));
+    net::model::PrimEdit previous;
+    const auto next = gxform::transform_to_prim_edit(edit.prim_path, raw);
+    const bool changed = !read_prim(edit.prim_path, previous) || !same_matrix(previous.matrix, next.matrix);
+    if (!external && !changed) return false;
+    if (!write_sparse_transform(edit.prim_path, raw))
+    {
+        // Reject in the representation's owning stage, not at a nonexistent outer node.
+        if (!external && nested) nested->reject_routed_transform(route.source_path.GetString());
+        return false;
+    }
+    if (!state->alive) return false;
+    // The containing stage is authoritative, including when its cached children are rebuilt.
+    gpayload::retain_child_transform(*stage_node_, pxr::SdfPath(edit.prim_path));
+    carrier = Object::cast_to<UsdStageNode3D>(ObjectDB::get_instance(route.carrier_id));
+    const auto current = gpayload::child_route(*stage_node_, pxr::SdfPath(edit.prim_path));
+    if (!carrier || carrier->get_stage() != view || current.carrier_id != route.carrier_id ||
+        current.source_path != route.source_path)
+        return false;
+    nested = static_cast<StageBridge*>(carrier->get_or_create_bridge());
+    if (nested && !route.source_path.IsEmpty())
+    {
+        auto projected = next;
+        projected.prim_path = route.source_path.GetString();
+        gpayload::PresentationScope scope;
+        nested->project_transform(projected);
+        if (!state->alive) return false;
+        carrier = Object::cast_to<UsdStageNode3D>(ObjectDB::get_instance(route.carrier_id));
+        if (carrier) gpayload::retain_session_overlay(*carrier);
+    }
+    // Unloaded views receive these outer opinions through the accepted load-result hook.
+    return changed;
+}
+
+void StageBridge::reject_routed_transform(const std::string& path)
+{
+    if (!stage_node_) return;
+    const auto route = gpayload::child_route(*stage_node_, pxr::SdfPath(path));
+    if (auto* carrier = Object::cast_to<UsdStageNode3D>(ObjectDB::get_instance(route.carrier_id)))
+    {
+        if (auto* bridge = static_cast<StageBridge*>(carrier->get_or_create_bridge()))
+            bridge->reject_routed_transform(route.source_path.GetString());
+        return;
+    }
+    stage_node_->get_activity_controller().reject_node(stage_node_->find_prim_node(String(path.c_str())));
 }
 
 void StageBridge::author_transform(const net::model::PrimEdit& edit, bool external)
@@ -503,7 +720,7 @@ void StageBridge::author_transform(const net::model::PrimEdit& edit, bool extern
         raw.is_equal_approx(observed_payload))
         return;
 
-    const auto written = author_to_usd(edit.prim_path, raw);
+    const auto written = write_transform_to_usd(edit.prim_path, raw);
     if (!state->alive) return;
     if (written == TransformWriteResult::Failed)
     {
@@ -807,7 +1024,8 @@ void StageBridge::author_set_active(const net::model::PrimEdit& edit)
     IDTX_LOG(IDTX_DEBUG, "authored active={} on '{}'", edit.active, edit.prim_path);
 }
 
-StageBridge::TransformWriteResult StageBridge::author_to_usd(const std::string& prim_path, const Transform3D& raw)
+StageBridge::TransformWriteResult StageBridge::write_transform_to_usd(const std::string& prim_path,
+                                                                      const Transform3D& raw)
 {
     const auto state = dispatch_state_;
     const pxr::UsdStageRefPtr stage = stage_;
@@ -816,7 +1034,7 @@ StageBridge::TransformWriteResult StageBridge::author_to_usd(const std::string& 
     // edit being queued and applied; bail rather than touch a dead stage.
     if (!stage || !stage->GetRootLayer())
     {
-        IDTX_LOG(IDTX_DEBUG, "author_to_usd bail: stage released");
+        IDTX_LOG(IDTX_DEBUG, "write_transform_to_usd bail: stage released");
         return TransformWriteResult::Failed;
     }
 
@@ -824,7 +1042,7 @@ StageBridge::TransformWriteResult StageBridge::author_to_usd(const std::string& 
     pxr::UsdPrim prim = stage->GetPrimAtPath(sdf_path);
     if (!prim)
     {
-        IDTX_LOG(IDTX_DEBUG, "author_to_usd bail: prim not found '{}'", prim_path);
+        IDTX_LOG(IDTX_DEBUG, "write_transform_to_usd bail: prim not found '{}'", prim_path);
         return TransformWriteResult::Failed;
     }
 
@@ -837,7 +1055,7 @@ StageBridge::TransformWriteResult StageBridge::author_to_usd(const std::string& 
     const bool payload_carrier = carrier && gpayload::is_builtin_payload_carrier(*carrier);
     if (!xformable && !prim.HasAttribute(pxr::UsdGeomTokens->xformOpOrder) && !payload_carrier)
     {
-        IDTX_LOG(IDTX_DEBUG, "author_to_usd bail: no transform to author '{}'", prim_path);
+        IDTX_LOG(IDTX_DEBUG, "write_transform_to_usd bail: no transform to author '{}'", prim_path);
         return TransformWriteResult::Failed;
     }
 
@@ -928,6 +1146,18 @@ net::ports::TransformEditability StageBridge::transform_editability(const std::s
 {
     using Capability = net::ports::TransformEditability;
     if (!stage_ || !stage_node_) return Capability::Unsupported;
+    const auto route = gpayload::child_route(*stage_node_, pxr::SdfPath(prim_path));
+    if (route.carrier_id)
+    {
+        auto* carrier = Object::cast_to<UsdStageNode3D>(ObjectDB::get_instance(route.carrier_id));
+        auto* bridge = carrier ? static_cast<StageBridge*>(carrier->get_or_create_bridge()) : nullptr;
+        if (!bridge || route.source_path.IsEmpty()) return Capability::Pending;
+        if (!gpayload::child_route(*carrier, route.source_path).carrier_id &&
+            !carrier->get_activity_controller().allows_local(String(route.source_path.GetText())))
+            return Capability::Unsupported;
+        return bridge->transform_editability(route.source_path.GetString());
+    }
+
     if (is_payload_view_root(prim_path))
     {
         // Neither pending conversion nor fixed root presentation is a second placement level.

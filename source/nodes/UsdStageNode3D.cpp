@@ -20,6 +20,7 @@
 #include "stage_ops/StageActivityController.h"
 #include "stage_ops/StageSaveController.h"
 #include "stage_ops/PayloadPlacement.h"
+#include "stage_ops/PayloadEditRouting.h"
 #include "stage_ops/PayloadAttributes.h"
 #include "stage_ops/AttributeCodec.h"
 #include "stage_ops/TransformCodec.h"
@@ -524,6 +525,7 @@ void UsdStageNode3D::_convert_stage()
     const uint64_t generation = load_generation_;
 
     idtxflow::collab::payload::prepare_attributes(*this, result.stage);
+    idtxflow::collab::payload::prepare_child_transforms(*this, result.stage, result.source_context.selected_root);
 
     // instantiate the stage converter and convert the contents of the stage into Godot Node3D entities
     auto stage_converter = std::make_unique<idtxflow::converter::UsdStageConverter<idtxflow::types::TargetEngineGodot>>(
@@ -578,6 +580,7 @@ void UsdStageNode3D::_load_converted_stage()
     const uint64_t generation = load_generation_;
 
     idtxflow::collab::payload::prepare_attributes(*this, result.stage);
+    idtxflow::collab::payload::prepare_child_transforms(*this, result.stage, result.source_context.selected_root);
 
     // store the stage handle
     stage_handle_ =
@@ -636,6 +639,8 @@ void UsdStageNode3D::_load_converted_stage()
     if (idtxflow::net::ports::IStageBridge* author_bridge = get_or_create_bridge()) author_bridge->build_index();
 
     idtxflow::collab::payload::refresh_loaded_attributes(*this);
+    if (ObjectDB::get_instance(identity) != this) return;
+    idtxflow::collab::payload::refresh_child_transforms(*this);
     if (ObjectDB::get_instance(identity) != this) return;
 
     get_activity_controller().reconcile();
